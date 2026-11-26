@@ -422,6 +422,12 @@ class TestModules(unittest.TestCase):
         ctrl.handle_event(ev("BB2", Direction.IN))
         self.assertEqual(ctrl.occupancy.occupancy, 0)
         self.assertEqual(ctrl.gate.open_count, 1)
+        # Direkt nach dem Oeffnen steht die Tormeldung auf dem Display;
+        # danach wieder die Dauerinfo der Toranlage.
+        self.assertIn("Fahrzeug erkannt", " ".join(hw.lines))
+        ctrl.gate_message_seconds = 0.0
+        ctrl._gate_message_until = 0.0
+        ctrl._apply_outputs()
         self.assertIn("Torsteuerung", " ".join(hw.lines))
         store.close()
 
@@ -1529,4 +1535,130 @@ class TestNoSilentDemo(unittest.TestCase):
         self.assertFalse(ctrl.state()["simulated"])
         ctrl._apply_outputs()
         self.assertNotIn("SIMULATION", ctrl.hardware.lines[0])
+        store.close()
+
+
+class TestOpenForAll(unittest.TestCase):
+    """Schalter 'Tor fuer alle Fahrzeuge': oeffnet bei jedem erkannten
+    Kennzeichen, ohne Whitelist. Fuer Anlagen, bei denen das Tor nur eine
+    Schranke ist und nicht der Zutrittsschutz - etwa waehrend der
+    Inbetriebnahme oder bei Veranstaltungen."""
+
+    def setUp(self):
+        import tempfile
+        from addonunit.gate import GateController
+        from addonunit.store import Store
+        self.tmp = tempfile.mkdtemp()
+        self.store = Store(self.tmp + "/t.db")
+        self.pulses = []
+        self.gate = GateController(
+            store=self.store, pulse=self.pulses.append,
+            pulse_seconds=1.0, cooldown_seconds=30.0)
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_unknown_plate_opens_when_switch_is_on(self):
+        self.gate.open_for_all = True
+        d = self.gate.handle_event(ev("XX-YY 1", Direction.IN))
+        self.assertTrue(d.opened)
+        self.assertEqual(d.reason, "alle Fahrzeuge")
+        self.assertEqual(len(self.pulses), 1)
+
+    def test_switch_off_keeps_whitelist_behaviour(self):
+        d = self.gate.handle_event(ev("XX-YY 1", Direction.IN))
+        self.assertFalse(d.opened)
+        self.assertEqual(d.reason, "nicht eingetragen")
+
+    def test_whitelist_label_still_wins(self):
+        """Steht das Fahrzeug in der Liste, soll die Bezeichnung im Protokoll
+        erscheinen - sonst verliert man beim Umschalten die Zuordnung."""
+        self.store.add_whitelist("AA1", label="Hausmeister")
+        self.gate.open_for_all = True
+        d = self.gate.handle_event(ev("AA1", Direction.IN))
+        self.assertTrue(d.opened)
+        self.assertEqual(d.label, "Hausmeister")
+
+    def test_blocked_entry_stays_blocked(self):
+        """Ein gesperrter Eintrag ist eine bewusste Entscheidung des
+        Betreibers und darf vom Sammelschalter nicht ueberstimmt werden."""
+        self.store.add_whitelist("AA1", label="Gesperrt", active=False)
+        self.gate.open_for_all = True
+        d = self.gate.handle_event(ev("AA1", Direction.IN))
+        self.assertFalse(d.opened)
+        self.assertEqual(d.reason, "deaktiviert")
+
+    def test_cooldown_still_applies(self):
+        self.gate.open_for_all = True
+        self.assertTrue(self.gate.handle_event(ev("BB2", Direction.IN)).opened)
+        self.assertFalse(self.gate.handle_event(ev("BB2", Direction.IN, 3)).opened)
+        self.assertEqual(len(self.pulses), 1)
+
+    def test_direction_restriction_still_applies(self):
+        self.gate.open_for_all = True
+        self.gate.open_on = "in"
+        self.assertFalse(self.gate.handle_event(ev("CC3", Direction.OUT)).opened)
+
+    def test_disabled_gate_wins_over_switch(self):
+        self.gate.open_for_all = True
+        self.gate.enabled = False
+        self.assertFalse(self.gate.handle_event(ev("DD4", Direction.IN)).opened)
+
+    def test_status_reports_the_switch(self):
+        self.gate.open_for_all = True
+        self.assertTrue(self.gate.status()["open_for_all"])
+
+
+class TestGateDisplayMessage(unittest.TestCase):
+    """Beim Oeffnen zeigt das Display 'Fahrzeug erkannt / Tor oeffnet'. Die
+    Meldung verdraengt die Normalanzeige nur fuer wenige Sekunden - dauerhaft
+    wuerde sie die Belegung verdecken."""
+
+    def test_message_fits_the_display(self):
+        from addonunit import display
+        for lines in (display.render_gate_opening(),
+                      display.render_gate_opening(plate="XXT123")):
+            self.assertEqual(len(lines), 4)
+            for line in lines:
+                self.assertEqual(len(line), 20, repr(line))
+                line.encode("ascii")
+
+    def test_message_contains_the_wording(self):
+        from addonunit import display
+        text = " ".join(display.render_gate_opening())
+        self.assertIn("Fahrzeug erkannt", text)
+        self.assertIn("Tor oeffnet", text)
+
+    def test_controller_shows_message_after_opening(self):
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ampel_shim import build
+        ctrl, store = build(tempfile.mkdtemp())
+        store.add_whitelist("AA1")
+        ctrl.cameras.invalidate()
+        ctrl.handle_event(ev("AA1", Direction.IN))
+        self.assertIn("Fahrzeug erkannt", " ".join(ctrl.hardware.lines))
+        store.close()
+
+    def test_message_expires(self):
+        import tempfile
+        from ampel_shim import build
+        ctrl, store = build(tempfile.mkdtemp())
+        ctrl.gate_message_seconds = 0.0      # sofort abgelaufen
+        store.add_whitelist("AA1")
+        ctrl.handle_event(ev("AA1", Direction.IN))
+        ctrl._apply_outputs()
+        self.assertNotIn("Fahrzeug erkannt", " ".join(ctrl.hardware.lines))
+        store.close()
+
+    def test_setup_mode_is_not_interrupted(self):
+        """Wer gerade die Stellplatzanzahl einstellt, soll nicht von einer
+        Tormeldung aus dem Menue geworfen werden."""
+        import tempfile
+        from ampel_shim import build
+        ctrl, store = build(tempfile.mkdtemp())
+        store.add_whitelist("AA1")
+        ctrl.handle_button("both", "hold")
+        ctrl.handle_event(ev("AA1", Direction.IN))
+        self.assertIn("EINRICHTEN", " ".join(ctrl.hardware.lines))
         store.close()

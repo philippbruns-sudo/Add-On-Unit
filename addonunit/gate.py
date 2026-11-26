@@ -64,6 +64,7 @@ class GateController:
         cooldown_seconds: float = 10.0,
         open_on: str = "both",
         enabled: bool = True,
+        open_for_all: bool = False,
     ) -> None:
         self.store = store
         self._pulse = pulse
@@ -71,6 +72,11 @@ class GateController:
         self.cooldown_seconds = cooldown_seconds
         self.open_on = open_on          # "in" | "out" | "both"
         self.enabled = enabled
+        # Oeffnet fuer jedes erkannte Kennzeichen, ohne Whitelist. Gedacht
+        # fuer Anlagen, bei denen das Tor nur eine Schranke ist und nicht der
+        # Zutrittsschutz - und fuer die Inbetriebnahme, solange die Liste
+        # noch leer ist.
+        self.open_for_all = open_for_all
 
         self._lock = threading.Lock()
         self._last_open: dict[str, datetime] = {}
@@ -92,25 +98,32 @@ class GateController:
             return self._note(GateDecision(False, "nur Ausfahrt", event.plate))
 
         entry = self.store.find_whitelist(event.plate)
-        if entry is None:
+
+        # Ein gesperrter oder abgelaufener Eintrag ist eine bewusste
+        # Entscheidung des Betreibers und wird auch vom Sammelschalter nicht
+        # ueberstimmt. Nur unbekannte Fahrzeuge laesst er durch.
+        if entry is not None:
+            valid, why = entry.is_valid_at(event.ts)
+            if not valid:
+                self.reject_count += 1
+                return self._note(
+                    GateDecision(False, why, event.plate, entry.label))
+        elif not self.open_for_all:
             self.reject_count += 1
             return self._note(GateDecision(False, "nicht eingetragen", event.plate))
-
-        valid, why = entry.is_valid_at(event.ts)
-        if not valid:
-            self.reject_count += 1
-            return self._note(
-                GateDecision(False, why, event.plate, entry.label))
 
         with self._lock:
             last = self._last_open.get(event.plate)
             if last and (event.ts - last).total_seconds() < self.cooldown_seconds:
                 # Doppellesung derselben Durchfahrt - nicht zweimal impulsen
-                return self._note(
-                    GateDecision(False, "Sperrzeit", event.plate, entry.label))
+                return self._note(GateDecision(
+                    False, "Sperrzeit", event.plate,
+                    entry.label if entry else ""))
             self._last_open[event.plate] = event.ts
 
-        return self._open(event.plate, entry.label, "Whitelist")
+        if entry is not None:
+            return self._open(event.plate, entry.label, "Whitelist")
+        return self._open(event.plate, "", "alle Fahrzeuge")
 
     def open_manually(self, by: str = "Weboberflaeche") -> GateDecision:
         return self._open("", "", by)
@@ -149,6 +162,7 @@ class GateController:
             "pulse_seconds": self.pulse_seconds,
             "cooldown_seconds": self.cooldown_seconds,
             "open_on": self.open_on,
+            "open_for_all": self.open_for_all,
             "opens": self.open_count,
             "rejects": self.reject_count,
             "last": {

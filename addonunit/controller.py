@@ -84,7 +84,11 @@ class Controller:
             open_on=str(gate_cfg.get("open_on", "both")),
             enabled=bool(gate_cfg.get("enabled", True))
                     and bool(modules.get("gate_control", True)),
+            open_for_all=bool(gate_cfg.get("open_for_all", False)),
         )
+        self.gate_message_seconds = float(gate_cfg.get("message_seconds", 5.0))
+        self._gate_message_until = 0.0
+        self._gate_message_plate = ""
 
         self.setup_mode = False
         self.setup_capacity = 0
@@ -173,7 +177,7 @@ class Controller:
             # Reine Toranlage: nicht zaehlen, nur die Whitelist pruefen.
             decision = Decision(False, "duplicate", 0)
             if self.gate_control:
-                self.gate.handle_event(event)
+                self._note_gate(self.gate.handle_event(event))
             with self._lock:
                 self._apply_outputs()
             return decision
@@ -193,12 +197,21 @@ class Controller:
         # eigenen Thread, aber die Whitelist-Abfrage geht an die Datenbank und
         # soll die Zaehlung nicht aufhalten.
         if self.gate_control:
-            self.gate.handle_event(event)
+            self._note_gate(self.gate.handle_event(event))
         return decision
 
     # ------------------------------------------------------------------ #
     # Taster
     # ------------------------------------------------------------------ #
+
+    def _note_gate(self, decision) -> None:
+        """Eine erfolgte Toroeffnung auf dem Display melden."""
+        if decision is None or not decision.opened:
+            return
+        with self._lock:
+            self._gate_message_until = time.monotonic() + self.gate_message_seconds
+            self._gate_message_plate = decision.plate or ""
+            self._apply_outputs()
 
     def handle_button(self, button: str, event: str) -> None:
         """button: 'a' (+) | 'b' (-) | 'both'   event: 'press' | 'hold'"""
@@ -290,11 +303,14 @@ class Controller:
                     fields["cooldown_seconds"]))
             if "open_on" in fields and fields["open_on"] in {"in", "out", "both"}:
                 self.gate.open_on = fields["open_on"]
+            if "open_for_all" in fields:
+                self.gate.open_for_all = bool(fields["open_for_all"])
             self.config["gate"].update({
                 "enabled": self.gate.enabled,
                 "pulse_seconds": self.gate.pulse_seconds,
                 "cooldown_seconds": self.gate.cooldown_seconds,
                 "open_on": self.gate.open_on,
+                "open_for_all": self.gate.open_for_all,
             })
             self._persist()
 
@@ -359,6 +375,9 @@ class Controller:
                 cfg["gate"]["cooldown_seconds"]))
             if cfg["gate"]["open_on"] in {"in", "out", "both"}:
                 self.gate.open_on = cfg["gate"]["open_on"]
+            self.gate.open_for_all = bool(cfg["gate"].get("open_for_all", False))
+            self.gate_message_seconds = float(
+                cfg["gate"].get("message_seconds", 5.0))
 
             self._persist()
             self._apply_outputs()
@@ -384,6 +403,14 @@ class Controller:
                 self.hardware.set_full_sign(signal is Signal.RED)
         else:
             signal = self.light.signal
+
+        # Tormeldung geht allem voran - ausser dem Einrichtmodus: Wer gerade
+        # die Stellplatzanzahl einstellt, soll nicht herausgeworfen werden.
+        if not self.setup_mode and \
+                time.monotonic() < self._gate_message_until:
+            self.hardware.write_display(
+                display.render_gate_opening(self._gate_message_plate))
+            return
 
         if not self.entry_control:
             # Reine Toranlage: Display zeigt den Torstatus statt der Belegung.

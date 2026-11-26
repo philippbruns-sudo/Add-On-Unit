@@ -56,6 +56,14 @@ gate:
   cooldown_seconds: 10.0   # Sperrzeit je Kennzeichen gegen Doppelimpulse
   open_on: both            # "in" | "out" | "both"
 
+  # true = Tor oeffnet fuer JEDES erkannte Fahrzeug, ohne Whitelist.
+  # Gesperrte oder abgelaufene Eintraege bleiben trotzdem gesperrt - sie sind
+  # eine bewusste Entscheidung des Betreibers.
+  open_for_all: false
+
+  # Wie lange "Fahrzeug erkannt / Tor oeffnet" auf dem Display steht
+  message_seconds: 5.0
+
 source:
   # "http"      Kameras schicken ihre POSTs direkt an den Pi (Normalbetrieb)
   # "mqtt"      ueber einen lokalen Mosquitto

@@ -49,6 +49,7 @@ EDITABLE = {
     "counting.debounce_seconds", "counting.max_stay_hours",
     "lights.red_below_free", "lights.release_at_free", "lights.full_sign",
     "gate.enabled", "gate.pulse_seconds", "gate.cooldown_seconds", "gate.open_on",
+    "gate.open_for_all", "gate.message_seconds",
     "storage.retention_days",
 } | NEEDS_RESTART
 

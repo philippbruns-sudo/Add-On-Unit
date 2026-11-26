@@ -262,6 +262,21 @@ oder als Störung interpretiert.
 | Impuls läuft bereits | wird nicht verlängert oder erneut ausgelöst |
 | Fremdes Kennzeichen | kein Protokolleintrag (wäre nur Rauschen) |
 
+### Tor für alle Fahrzeuge
+
+Unter *Torsteuerung → Torparameter* lässt sich von „Nur Whitelist" auf „Alle
+Fahrzeuge" umschalten. Dann öffnet das Tor bei jedem erkannten Kennzeichen —
+sinnvoll, wenn das Tor nur eine Schranke ist und nicht der Zutrittsschutz, oder
+während der Inbetriebnahme, solange die Liste noch leer ist.
+
+**Gesperrte und abgelaufene Einträge bleiben auch dann gesperrt.** Sie sind
+eine bewusste Entscheidung des Betreibers und werden vom Sammelschalter nicht
+überstimmt.
+
+Bei jeder Öffnung zeigt das Display für fünf Sekunden „Fahrzeug erkannt / Tor
+öffnet" (`gate.message_seconds`). Der Einrichtmodus wird davon nicht
+unterbrochen.
+
 Die Whitelist wird ausschließlich in der Weboberfläche gepflegt, nicht in der
 Konfigurationsdatei – Zutrittsberechtigungen ändern sich im Betrieb.
 

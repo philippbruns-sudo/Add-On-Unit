@@ -33,6 +33,7 @@ Auf dem Pi: `bash deploy/update.sh` (git pull + Tests + Installation).
 **Hardware und Sicherheit**
 - Relais sind low-aktiv. Kanal 1 ist ein Umschalter: stromlos = NC = **Rot**. Ruhezustand muss immer Rot sein.
 - Torrelais (Kanal 2) arbeitet als **Impuls**, nie als Dauerkontakt.
+- Schalter `gate.open_for_all` öffnet für jedes erkannte Fahrzeug. Gesperrte oder abgelaufene Whitelist-Einträge bleiben trotzdem gesperrt — sie sind eine bewusste Entscheidung des Betreibers.
 - Ein stiller Rückfall auf Mock-Hardware ist verboten — er muss laut sein (Log-Block + rotes Band im Frontend).
 
 **Kameradaten (Arvoo)**

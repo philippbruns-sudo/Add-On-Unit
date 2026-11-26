@@ -347,6 +347,16 @@ tbody tr:hover{background:#fafbfc}
               </div>
             </div>
             <div class="field">
+              <label>Für welche Fahrzeuge öffnen</label>
+              <div class="seg" id="gate-scope">
+                <button data-all="false">Nur Whitelist</button>
+                <button data-all="true">Alle Fahrzeuge</button>
+              </div>
+              <div class="hint" id="scope-hint">Bei „Alle Fahrzeuge" öffnet das
+                Tor bei jedem erkannten Kennzeichen. Gesperrte Einträge der
+                Whitelist bleiben trotzdem gesperrt.</div>
+            </div>
+            <div class="field">
               <label for="f-pulse">Impulsdauer (Sekunden)</label>
               <input type="number" id="f-pulse" min="0.1" max="10" step="0.1">
               <div class="hint">Torantriebe erwarten meist einen kurzen Impuls wie von
@@ -728,7 +738,15 @@ function paint(s){
     $("#f-cool").value=s.gate.cooldown_seconds;
     $$("#gate-onoff button").forEach(b=>
       b.classList.toggle("on",(b.dataset.enabled==="true")===s.gate.enabled));
-    $$("#gate-dir button").forEach(b=>b.classList.toggle("on",b.dataset.dir===s.gate.open_on));
+    $$("#gate-dir button").forEach(b=>
+      b.classList.toggle("on",b.dataset.dir===s.gate.open_on));
+    $$("#gate-scope button").forEach(b=>
+      b.classList.toggle("on",(b.dataset.all==="true")===!!s.gate.open_for_all));
+    $("#scope-hint").innerHTML=s.gate.open_for_all
+      ? "<b>Das Tor öffnet für jedes erkannte Fahrzeug.</b> Die Whitelist wird "+
+        "nur noch für gesperrte Einträge ausgewertet."
+      : "Bei „Alle Fahrzeuge\" öffnet das Tor bei jedem erkannten Kennzeichen. "+
+        "Gesperrte Einträge der Whitelist bleiben trotzdem gesperrt.";
   }
   $$("#modeseg button").forEach(b=>b.classList.toggle("on",b.dataset.mode===s.mode));
 
@@ -749,7 +767,9 @@ function paint(s){
   $("#s-link").style.color=online?"var(--green)":"var(--red)";
   $("#s-signal").textContent=red?"Rot":"Grün";
   $("#s-signal").style.color=red?"var(--red)":"var(--green)";
-  $("#s-gate").textContent=s.gate.enabled?"aktiv":"aus";
+  $("#s-gate").textContent=!s.gate.enabled?"aus"
+    :s.gate.open_for_all?"alle Fahrzeuge":"Whitelist";
+  $("#s-gate").style.color=s.gate.open_for_all?"var(--amber)":"";
   $("#s-temp").textContent=s.cpu_temp!=null?s.cpu_temp.toFixed(1)+" °C":"–";
   $("#s-up").textContent=up(s.uptime_seconds);
   const mods=s.modules||{entry_control:true,gate_control:true};
@@ -967,16 +987,18 @@ $("#btn-open").onclick=async()=>{
   setTimeout(()=>{btn.disabled=false},2000);
 };
 $("#save-gate").onclick=async()=>{
-  const en=$("#gate-onoff button.on"), dir=$("#gate-dir button.on");
+  const en=$("#gate-onoff button.on"), dir=$("#gate-dir button.on"),
+        all=$("#gate-scope button.on");
   try{await post("/api/gate/settings",{
         enabled:en?en.dataset.enabled==="true":true,
         pulse_seconds:+$("#f-pulse").value,
         cooldown_seconds:+$("#f-cool").value,
-        open_on:dir?dir.dataset.dir:"both"});
+        open_on:dir?dir.dataset.dir:"both",
+        open_for_all:all?all.dataset.all==="true":false});
       flash("#msg-gate","Torparameter gespeichert.");refresh()}
   catch(e){flash("#msg-gate",e.message,false)}
 };
-$$("#gate-onoff button,#gate-dir button").forEach(b=>b.onclick=()=>{
+$$("#gate-onoff button,#gate-dir button,#gate-scope button").forEach(b=>b.onclick=()=>{
   editing=true;
   [...b.parentElement.children].forEach(x=>x.classList.remove("on"));b.classList.add("on");
 });
@@ -1132,7 +1154,8 @@ const DEMO={site:"Parkhaus",occupancy:96,capacity:120,free:24,known:88,unknown:8
   signal:"gruen",mode:"auto",cpu_temp:47.5,uptime_seconds:93600,
   today:{entered:214,left:189},stats:{duplicates:37,phantom_exits:2,expired:1},
   thresholds:{red_below_free:1,release_at_free:3},
-  gate:{enabled:true,pulse_seconds:1,cooldown_seconds:10,open_on:"both",opens:42,rejects:7,
+  gate:{enabled:true,pulse_seconds:1,cooldown_seconds:10,open_on:"both",
+        open_for_all:false,opens:42,rejects:7,
         last:{opened:true,reason:"Whitelist",plate:"MZAB123",label:"Hausmeister"}},
   source:{type:"demo",connected:true},
   modules:{entry_control:true,gate_control:true},

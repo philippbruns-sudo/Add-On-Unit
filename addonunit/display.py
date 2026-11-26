@@ -95,6 +95,22 @@ def render_gate_only(site: str, opens: int, last, enabled: bool,
     ]
 
 
+def render_gate_opening(plate: str = "",
+                        now: datetime | None = None) -> list[str]:
+    """Anzeige waehrend einer Toroeffnung.
+
+    Verdraengt die Normalanzeige nur fuer wenige Sekunden: Dauerhaft wuerde
+    sie die Belegung verdecken, die im Betrieb die wichtigere Information ist.
+    """
+    now = now or datetime.now()
+    return [
+        _fit("--------------------"),
+        _fit("  Fahrzeug erkannt"),
+        _fit("    Tor oeffnet"),
+        _fit(_pair(plate[:13], now.strftime("%H:%M"))),
+    ]
+
+
 def render_stopped(site: str, now: datetime | None = None) -> list[str]:
     """Anzeige beim geordneten Beenden.
 

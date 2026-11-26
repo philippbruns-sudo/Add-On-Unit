@@ -68,6 +68,11 @@ DEFAULTS: dict[str, Any] = {
         "pulse_seconds": 1.0,      # Impulsdauer fuer den Torantrieb
         "cooldown_seconds": 10.0,  # Sperrzeit je Kennzeichen
         "open_on": "both",         # "in" | "out" | "both"
+        # Oeffnet fuer jedes erkannte Fahrzeug, ohne Whitelist. Gesperrte
+        # Eintraege bleiben trotzdem gesperrt.
+        "open_for_all": False,
+        # Wie lange "Fahrzeug erkannt / Tor oeffnet" auf dem Display steht
+        "message_seconds": 5.0,
     },
     "source": {
         "type": "simulator",     # "simulator" | "http" | "mqtt"
