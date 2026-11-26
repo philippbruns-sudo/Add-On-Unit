@@ -1,0 +1,27 @@
+# ---------------------------------------------------------------------------
+# Was NICHT ins Repository gehoert
+# ---------------------------------------------------------------------------
+
+# Anlagenkonfiguration: enthaelt Webpasswort und Kamera-Token.
+# Im Repository liegt nur config.example.yaml.
+config.yaml
+
+# Laufzeitdaten: Datenbank mit Kennzeichen (personenbezogen!), Rohdaten
+data/
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Werkzeuge und Betriebssystem
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.zip

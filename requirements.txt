@@ -1,0 +1,31 @@
+# Basis - laeuft ueberall
+Flask>=3.0
+PyYAML>=6.0
+waitress>=3.0        # produktionstauglicher WSGI-Server statt Flask-Dev-Server
+
+# Fuer den Betrieb mit echten Kameras
+paho-mqtt>=2.0
+
+# ---------------------------------------------------------------------------
+# WICHTIG: lgpio steht hier bewusst NICHT.
+#
+# gpiozero braucht einen Pin-Treiber; ohne ihn faellt es auf die experimentelle
+# NativeFactory zurueck, die auf aktuellen Kerneln nicht funktioniert - der
+# Dienst laeuft dann still im Mock-Modus, mit dunklem Display.
+#
+# Ueber pip laesst sich lgpio auf Raspberry Pi OS aber nicht installieren: Es
+# gibt kein passendes Wheel, der Quelltextbau braucht swig und Header. Der
+# richtige Weg ist das fertige Systempaket plus eine venv, die es sieht:
+#
+#   sudo apt install python3-lgpio
+#   python3 -m venv --system-site-packages .venv
+#
+# Genau das macht deploy/install.sh.
+# ---------------------------------------------------------------------------
+
+# Nur auf dem Raspberry Pi noetig (hardware.driver: pi)
+# Auf Raspberry Pi OS besser ueber apt:
+#   sudo apt install python3-gpiozero python3-lgpio python3-smbus i2c-tools
+gpiozero>=2.0 ; platform_machine == "aarch64" or platform_machine == "armv7l"
+RPLCD>=1.3 ; platform_machine == "aarch64" or platform_machine == "armv7l"
+smbus2>=0.4 ; platform_machine == "aarch64" or platform_machine == "armv7l"

@@ -1,0 +1,49 @@
+[Unit]
+Description=Add-On-Unit Parkraumsteuerung
+Documentation=file:/opt/addonunit/README.md
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+# Dauerhaft neu starten duerfen - ein haengender Broker soll den
+# Dienst nicht endgueltig stilllegen. Gehoert in den Unit-Abschnitt -
+# im Service-Abschnitt wird der Schluessel stillschweigend ignoriert.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=addonunit
+Group=gpio
+WorkingDirectory=/opt/addonunit
+ExecStart=/opt/addonunit/.venv/bin/python /opt/addonunit/run.py -c /opt/addonunit/config.yaml
+
+# Nach jedem Absturz neu starten. StartLimit absichtlich hoch, damit ein
+# haengender MQTT-Broker den Dienst nicht dauerhaft stilllegt.
+Restart=always
+RestartSec=5
+
+# SIGTERM laesst die Relais stromlos zurueck -> Ampel geht auf Rot
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# Absicherung: ProtectSystem=strict macht das gesamte Dateisystem
+# schreibgeschuetzt, ausser den hier genannten Pfaden.
+#
+# ReadWritePaths muss das ganze Anwendungsverzeichnis umfassen, nicht nur
+# data/: lgpio legt beim Import eine Benachrichtigungsdatei (.lgd-nfy*) im
+# Arbeitsverzeichnis an. Ist das schreibgeschuetzt, scheitert der Import mit
+# PermissionError, gpiozero findet keinen Pin-Treiber, und der Dienst laeuft
+# still im Mock-Modus weiter - dunkles Display, tote Relais.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/addonunit
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=addonunit
+
+[Install]
+WantedBy=multi-user.target

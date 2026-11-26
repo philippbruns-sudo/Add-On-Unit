@@ -1,0 +1,37 @@
+# Bei jedem Push und Pull Request laufen alle Tests auf GitHub.
+# Damit faellt ein Fehler auf, bevor er auf einer Anlage landet.
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Raspberry Pi OS Trixie bringt Python 3.13 mit
+          python-version: "3.13"
+
+      # Node nur fuer den Syntaxcheck des Frontend-JavaScripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Abhaengigkeiten
+        run: pip install Flask PyYAML waitress paho-mqtt
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Installationsskripte pruefen
+        run: |
+          bash -n deploy/install.sh
+          bash -n deploy/update.sh
+
+      - name: Beispielkonfiguration pruefen
+        run: python run.py -c config.example.yaml --dry > /dev/null

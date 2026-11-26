@@ -1,0 +1,1532 @@
+"""Tests der Kernlogik. Ausfuehren mit:  python3 -m unittest discover tests"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import sys
+import unittest
+from datetime import timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from addonunit.lights import TrafficLight            # noqa: E402
+from addonunit.models import Direction, Mode, PlateEvent, Signal, normalise_plate, utcnow  # noqa: E402
+from addonunit.occupancy import Occupancy            # noqa: E402
+
+
+def ev(plate, direction, offset_s=0):
+    return PlateEvent(plate=plate, direction=direction,
+                      ts=utcnow() + timedelta(seconds=offset_s))
+
+
+class TestPlateNormalisation(unittest.TestCase):
+    def test_formats_collapse_to_one_key(self):
+        for variant in ["MZ-AB 123", "mz ab123", "MZAB123", " MZ-AB-123 "]:
+            self.assertEqual(normalise_plate(variant), "MZAB123")
+
+    def test_same_car_in_and_out_matches(self):
+        occ = Occupancy(capacity=10)
+        occ.apply(ev("MZ-AB 123", Direction.IN))
+        self.assertEqual(occ.occupancy, 1)
+        # Ausfahrt in anderer Schreibweise muss dasselbe Fahrzeug treffen
+        occ.apply(ev("mzab123", Direction.OUT, 60))
+        self.assertEqual(occ.occupancy, 0)
+
+
+class TestOccupancy(unittest.TestCase):
+    def setUp(self):
+        self.occ = Occupancy(capacity=10, debounce_seconds=30, max_stay_hours=24)
+
+    def test_entry_and_exit(self):
+        self.assertTrue(self.occ.apply(ev("AA1", Direction.IN)).accepted)
+        self.assertEqual(self.occ.occupancy, 1)
+        self.assertEqual(self.occ.free, 9)
+        self.assertTrue(self.occ.apply(ev("AA1", Direction.OUT, 60)).accepted)
+        self.assertEqual(self.occ.occupancy, 0)
+
+    def test_duplicate_read_is_ignored(self):
+        self.occ.apply(ev("AA1", Direction.IN))
+        d = self.occ.apply(ev("AA1", Direction.IN, 2))
+        self.assertFalse(d.accepted)
+        self.assertEqual(d.reason, "duplicate")
+        self.assertEqual(self.occ.occupancy, 1)
+
+    def test_second_entry_after_debounce_does_not_double_count(self):
+        """Verpasste Ausfahrt, dann erneute Einfahrt: Bestand bleibt 1."""
+        self.occ.apply(ev("AA1", Direction.IN))
+        d = self.occ.apply(ev("AA1", Direction.IN, 3600))
+        self.assertFalse(d.accepted)
+        self.assertEqual(d.reason, "already_inside")
+        self.assertEqual(self.occ.occupancy, 1)
+
+    def test_exit_without_entry_never_goes_negative(self):
+        d = self.occ.apply(ev("ZZ9", Direction.OUT))
+        self.assertFalse(d.accepted)
+        self.assertEqual(d.reason, "phantom_exit")
+        self.assertEqual(self.occ.occupancy, 0)
+        self.assertEqual(self.occ.stat_phantom_exits, 1)
+
+    def test_manual_value_drains_via_unknown(self):
+        """Altbestand bei Inbetriebnahme faehrt korrekt aus."""
+        self.occ.set_occupancy(5)
+        self.assertEqual(self.occ.occupancy, 5)
+        self.occ.apply(ev("XX1", Direction.OUT))     # nie eingefahren
+        self.assertEqual(self.occ.occupancy, 4)
+        self.occ.apply(ev("XX2", Direction.OUT, 60))
+        self.assertEqual(self.occ.occupancy, 3)
+
+    def test_manual_value_is_clamped(self):
+        self.occ.set_occupancy(999)
+        self.assertEqual(self.occ.occupancy, 10)
+        self.occ.set_occupancy(-5)
+        self.assertEqual(self.occ.occupancy, 0)
+
+    def test_purge_removes_long_stayers(self):
+        old = utcnow() - timedelta(hours=30)
+        self.occ.apply(PlateEvent(plate="OLD1", direction=Direction.IN, ts=old))
+        self.occ.apply(ev("NEW1", Direction.IN))
+        self.assertEqual(self.occ.occupancy, 2)
+        stale = self.occ.purge()
+        self.assertEqual(stale, ["OLD1"])
+        self.assertEqual(self.occ.occupancy, 1)
+
+    def test_snapshot_roundtrip(self):
+        self.occ.apply(ev("AA1", Direction.IN))
+        self.occ.set_occupancy(4)
+        self.occ.apply(ev("BB2", Direction.IN, 60))
+        restored = Occupancy(capacity=10)
+        restored.restore(self.occ.snapshot())
+        self.assertEqual(restored.occupancy, self.occ.occupancy)
+        self.assertEqual(restored.known, self.occ.known)
+
+    def test_drift_over_a_busy_day(self):
+        """1000 Ein- und Ausfahrten mit 20 % Doppellesungen: kein Drift."""
+        plates = [f"P{i:03d}" for i in range(60)]
+        inside: list[str] = []
+        t = 0
+        for i in range(1000):
+            t += 120
+            if not inside or i % 2 == 0:
+                free = [p for p in plates if p not in inside]
+                if not free:
+                    continue
+                plate, direction = free[0], Direction.IN
+                inside.append(plate)
+            else:
+                plate, direction = inside.pop(0), Direction.OUT
+            self.occ.capacity = 100
+            self.occ.apply(ev(plate, direction, t))
+            if i % 5 == 0:  # Doppellesung
+                self.occ.apply(ev(plate, direction, t + 1))
+        self.assertEqual(self.occ.occupancy, len(inside))
+
+
+class TestTrafficLight(unittest.TestCase):
+    def test_hysteresis_prevents_flicker(self):
+        light = TrafficLight(red_below_free=1, release_at_free=3)
+        self.assertEqual(light.update(10), Signal.GREEN)
+        self.assertEqual(light.update(0), Signal.RED)
+        # Ein Platz frei reicht noch nicht zum Umschalten
+        self.assertEqual(light.update(1), Signal.RED)
+        self.assertEqual(light.update(2), Signal.RED)
+        self.assertEqual(light.update(3), Signal.GREEN)
+
+    def test_starts_red(self):
+        self.assertEqual(TrafficLight().signal, Signal.RED)
+
+    def test_forced_modes(self):
+        light = TrafficLight()
+        light.set_mode(Mode.FORCE_RED, free=50)
+        self.assertEqual(light.update(50), Signal.RED)
+        light.set_mode(Mode.FORCE_GREEN, free=0)
+        self.assertEqual(light.update(0), Signal.GREEN)
+        light.set_mode(Mode.AUTO, free=0)
+        self.assertEqual(light.update(0), Signal.RED)
+
+    def test_invalid_thresholds_rejected(self):
+        with self.assertRaises(ValueError):
+            TrafficLight(red_below_free=5, release_at_free=2)
+
+
+class TestDisplay(unittest.TestCase):
+    def test_lines_fit_20x4(self):
+        from addonunit import display
+        for lines in (
+            display.render_status("Parkhaus Mitte", 42, 120, 78,
+                                  Signal.GREEN, Mode.AUTO),
+            display.render_setup(999),
+            display.render_boot(),
+        ):
+            self.assertEqual(len(lines), 4)
+            for line in lines:
+                self.assertEqual(len(line), 20, repr(line))
+
+    def test_nothing_is_silently_truncated(self):
+        """_fit schneidet stumm ab - hier pruefen wir, dass die festen
+        Hinweistexte auch wirklich vollstaendig hineinpassen."""
+        from addonunit import display
+        for line in display.render_setup(10):
+            self.assertLessEqual(len(line.rstrip()), 20)
+        self.assertIn("warten", display.render_setup(10)[3])
+
+    def test_ascii_only(self):
+        """HD44780 hat keine verlaesslichen Umlaute."""
+        from addonunit import display
+        for line in display.render_status("Parkhaus", 5, 10, 5,
+                                          Signal.RED, Mode.FORCE_RED):
+            line.encode("ascii")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+
+
+class TestMqttParsing(unittest.TestCase):
+    """Der Parser laesst sich ohne Broker und ohne paho-mqtt pruefen,
+    weil paho erst in start() importiert wird."""
+
+    def _source(self, **overrides):
+        from addonunit.config import DEFAULTS
+        from addonunit.sources.mqtt import MqttSource
+        cfg = dict(DEFAULTS["mqtt"])
+        cfg.update(overrides)
+        return MqttSource(cfg, {"log_raw": False}, lambda e: None)
+
+    def test_nested_paths(self):
+        src = self._source(
+            plate_path="results.0.plate",
+            direction_path="results.0.direction",
+            confidence_path="results.0.confidence",
+            camera_path="camera",
+            timestamp_path="timestamp",
+        )
+        payload = {
+            "camera": "einfahrt-nord",
+            "timestamp": "2026-07-29T10:15:00Z",
+            "results": [{"plate": "MZ-AB 123", "direction": "approaching",
+                         "confidence": 0.94}],
+        }
+        event = src.parse(payload)
+        self.assertIsNotNone(event)
+        self.assertEqual(event.plate, "MZAB123")
+        self.assertEqual(event.direction, Direction.IN)
+        self.assertEqual(event.camera, "einfahrt-nord")
+        self.assertAlmostEqual(event.confidence, 0.94)
+
+    def test_unknown_direction_is_rejected_not_guessed(self):
+        src = self._source()
+        self.assertIsNone(src.parse({"plate": "AA1", "direction": "seitwaerts"}))
+
+    def test_missing_plate_is_rejected(self):
+        src = self._source()
+        self.assertIsNone(src.parse({"direction": "in"}))
+
+    def test_epoch_milliseconds(self):
+        src = self._source()
+        event = src.parse({"plate": "AA1", "direction": "in",
+                           "timestamp": 1785318702491})
+        self.assertEqual(event.ts.year, 2026)
+
+    def test_missing_timestamp_falls_back_to_now(self):
+        src = self._source()
+        event = src.parse({"plate": "AA1", "direction": "in"})
+        self.assertLess(abs((utcnow() - event.ts).total_seconds()), 5)
+
+
+class TestGate(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from addonunit.gate import GateController
+        from addonunit.store import Store
+        self.tmp = tempfile.mkdtemp()
+        self.store = Store(self.tmp + "/t.db")
+        self.pulses = []
+        self.gate = GateController(
+            store=self.store, pulse=self.pulses.append,
+            pulse_seconds=1.0, cooldown_seconds=30.0)
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_whitelisted_plate_opens(self):
+        self.store.add_whitelist("MZ-AB 123", label="Hausmeister")
+        d = self.gate.handle_event(ev("MZAB123", Direction.IN))
+        self.assertTrue(d.opened)
+        self.assertEqual(len(self.pulses), 1)
+
+    def test_writing_style_does_not_matter(self):
+        """Eintrag mit Bindestrich, Kamera liefert ohne - muss trotzdem greifen."""
+        self.store.add_whitelist("MZ-AB 123")
+        self.assertTrue(self.gate.handle_event(ev("mzab123", Direction.IN)).opened)
+
+    def test_unknown_plate_stays_shut(self):
+        d = self.gate.handle_event(ev("XX-YY 1", Direction.IN))
+        self.assertFalse(d.opened)
+        self.assertEqual(d.reason, "nicht eingetragen")
+        self.assertEqual(self.pulses, [])
+
+    def test_deactivated_entry_stays_shut(self):
+        self.store.add_whitelist("AA1", active=False)
+        d = self.gate.handle_event(ev("AA1", Direction.IN))
+        self.assertFalse(d.opened)
+        self.assertEqual(d.reason, "deaktiviert")
+
+    def test_expired_entry_stays_shut(self):
+        self.store.add_whitelist("AA1", valid_until=utcnow() - timedelta(days=1))
+        d = self.gate.handle_event(ev("AA1", Direction.IN))
+        self.assertFalse(d.opened)
+        self.assertEqual(d.reason, "abgelaufen")
+
+    def test_not_yet_valid_stays_shut(self):
+        self.store.add_whitelist("AA1", valid_from=utcnow() + timedelta(days=1))
+        self.assertEqual(self.gate.handle_event(ev("AA1", Direction.IN)).reason,
+                         "noch nicht gueltig")
+
+    def test_cooldown_prevents_second_pulse(self):
+        """Doppellesung waehrend einer Durchfahrt darf nicht zweimal impulsen."""
+        self.store.add_whitelist("AA1")
+        self.assertTrue(self.gate.handle_event(ev("AA1", Direction.IN)).opened)
+        d = self.gate.handle_event(ev("AA1", Direction.IN, 3))
+        self.assertFalse(d.opened)
+        self.assertEqual(d.reason, "Sperrzeit")
+        self.assertEqual(len(self.pulses), 1)
+
+    def test_cooldown_expires(self):
+        self.store.add_whitelist("AA1")
+        self.gate.handle_event(ev("AA1", Direction.IN))
+        self.assertTrue(self.gate.handle_event(ev("AA1", Direction.IN, 60)).opened)
+        self.assertEqual(len(self.pulses), 2)
+
+    def test_direction_restriction(self):
+        self.store.add_whitelist("AA1")
+        self.gate.open_on = "in"
+        self.assertFalse(self.gate.handle_event(ev("AA1", Direction.OUT)).opened)
+        self.assertTrue(self.gate.handle_event(ev("AA1", Direction.IN)).opened)
+
+    def test_disabled_gate_never_opens(self):
+        self.store.add_whitelist("AA1")
+        self.gate.enabled = False
+        self.assertFalse(self.gate.handle_event(ev("AA1", Direction.IN)).opened)
+
+    def test_usage_counter(self):
+        self.store.add_whitelist("AA1")
+        self.gate.handle_event(ev("AA1", Direction.IN))
+        entry = self.store.find_whitelist("AA1")
+        self.assertEqual(entry.use_count, 1)
+        self.assertIsNotNone(entry.last_used)
+
+    def test_duplicate_add_updates_instead_of_failing(self):
+        self.store.add_whitelist("AA1", label="alt")
+        self.store.add_whitelist("AA-1", label="neu")
+        self.assertEqual(len(self.store.list_whitelist()), 1)
+        self.assertEqual(self.store.find_whitelist("AA1").label, "neu")
+
+
+class TestSettings(unittest.TestCase):
+    """Plug-and-Play: Einstellungen muessen vor Ort aenderbar sein und ein
+    Software-Update ueberleben."""
+
+    def setUp(self):
+        import tempfile
+        from addonunit import config as cfgmod
+        from addonunit.settings import SettingsStore
+        from addonunit.store import Store
+        self.tmp = tempfile.mkdtemp()
+        self.dbpath = self.tmp + "/s.db"
+        self.store = Store(self.dbpath)
+        self.cfg = cfgmod.load(None)
+        self.settings = SettingsStore(self.store, self.cfg)
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_serial_generated_once(self):
+        serial = self.cfg["device"]["serial"]
+        self.assertTrue(serial.startswith("AOU-"))
+        # Neustart darf keine neue Kennung erzeugen
+        from addonunit import config as cfgmod
+        from addonunit.settings import SettingsStore
+        cfg2 = cfgmod.load(None)
+        SettingsStore(self.store, cfg2)
+        self.assertEqual(cfg2["device"]["serial"], serial)
+
+    def test_overrides_survive_config_reload(self):
+        """Kern von Plug and Play: ein Update ersetzt die YAML, nicht die
+        vor Ort gesetzten Werte."""
+        self.settings.update({"site": {"capacity": 250}})
+        from addonunit import config as cfgmod
+        from addonunit.settings import SettingsStore
+        fresh = cfgmod.load(None)               # Werkszustand wie nach Update
+        self.assertEqual(fresh["site"]["capacity"], 120)
+        SettingsStore(self.store, fresh)
+        self.assertEqual(fresh["site"]["capacity"], 250)
+
+    def test_protected_fields_are_rejected(self):
+        r = self.settings.update({"web": {"password": "x"},
+                                  "storage": {"database": "/etc/passwd"}})
+        self.assertIn("web.password", r["rejected"])
+        self.assertIn("storage.database", r["rejected"])
+        self.assertEqual(r["applied"], {})
+
+    def test_restart_required_is_reported(self):
+        r = self.settings.update({"mqtt": {"host": "10.0.0.5"}})
+        self.assertEqual(r["restart_required"], ["mqtt.host"])
+        r = self.settings.update({"site": {"name": "X"}})
+        self.assertEqual(r["applied"], {"site.name": "X"})
+
+    def test_export_omits_identity_and_secrets(self):
+        self.settings.update({"site": {"capacity": 77},
+                              "mqtt": {"host": "10.0.0.5"}})
+        self.settings.update({"mqtt": {"password": "geheim"}}, force=True)
+        data = self.settings.export()
+        self.assertNotIn("device", data["settings"])
+        self.assertNotIn("password", data["settings"].get("mqtt", {}))
+        self.assertEqual(data["settings"]["site"]["capacity"], 77)
+
+    def test_import_keeps_target_identity(self):
+        serial = self.cfg["device"]["serial"]
+        self.settings.import_({"format": "addonunit/1",
+                               "settings": {"site": {"capacity": 300},
+                                            "device": {"serial": "AOU-FREMD"}}})
+        self.assertEqual(self.cfg["device"]["serial"], serial)
+        self.assertEqual(self.cfg["site"]["capacity"], 300)
+
+    def test_import_rejects_unknown_format(self):
+        with self.assertRaises(ValueError):
+            self.settings.import_({"format": "irgendwas", "settings": {}})
+
+
+class TestModules(unittest.TestCase):
+    def _controller(self, entry=True, gate=True):
+        import tempfile
+        from addonunit import config as cfgmod
+        from addonunit.controller import Controller
+        from addonunit.hardware.mock import MockHardware
+        from addonunit.store import Store
+        tmp = tempfile.mkdtemp()
+        cfg = cfgmod.load(None)
+        cfg["modules"]["entry_control"] = entry
+        cfg["modules"]["gate_control"] = gate
+        cfg["storage"]["database"] = tmp + "/m.db"
+        store = Store(cfg["storage"]["database"])
+        hw = MockHardware(verbose=False); hw.start()
+        return Controller(cfg, hw, store), store, hw
+
+    def test_gate_only_site_does_not_count(self):
+        ctrl, store, hw = self._controller(entry=False, gate=True)
+        store.add_whitelist("AA1")
+        ctrl.handle_event(ev("AA1", Direction.IN))
+        ctrl.handle_event(ev("BB2", Direction.IN))
+        self.assertEqual(ctrl.occupancy.occupancy, 0)
+        self.assertEqual(ctrl.gate.open_count, 1)
+        self.assertIn("Torsteuerung", " ".join(hw.lines))
+        store.close()
+
+    def test_entry_only_site_ignores_whitelist(self):
+        ctrl, store, hw = self._controller(entry=True, gate=False)
+        store.add_whitelist("AA1")
+        ctrl.handle_event(ev("AA1", Direction.IN))
+        self.assertEqual(ctrl.occupancy.occupancy, 1)
+        self.assertEqual(ctrl.gate.open_count, 0)
+        store.close()
+
+    def test_module_can_be_switched_at_runtime(self):
+        ctrl, store, hw = self._controller(entry=True, gate=True)
+        ctrl.apply_settings({"modules": {"entry_control": False}})
+        self.assertFalse(ctrl.entry_control)
+        ctrl.handle_event(ev("CC3", Direction.IN))
+        self.assertEqual(ctrl.occupancy.occupancy, 0)
+        ctrl.apply_settings({"modules": {"entry_control": True}})
+        ctrl.handle_event(ev("DD4", Direction.IN))
+        self.assertEqual(ctrl.occupancy.occupancy, 1)
+        store.close()
+
+
+
+class TestButtons(unittest.TestCase):
+    """Bedienkonzept: + und - korrigieren den Bestand direkt, das Menue
+    (beide Taster 2 s) setzt nur noch die Stellplatzanzahl."""
+
+    def setUp(self):
+        import tempfile
+        from ampel_shim import build
+        self.ctrl, self.store = build(tempfile.mkdtemp())
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_plus_minus_change_occupancy_without_menu(self):
+        self.ctrl.set_occupancy(50)
+        self.ctrl.handle_button("a", "press")
+        self.assertEqual(self.ctrl.occupancy.occupancy, 51)
+        self.ctrl.handle_button("b", "press")
+        self.ctrl.handle_button("b", "press")
+        self.assertEqual(self.ctrl.occupancy.occupancy, 49)
+        self.assertFalse(self.ctrl.setup_mode)
+
+    def test_correction_keeps_plate_knowledge(self):
+        """Ein Tastendruck darf nicht die gesamte Kennzeichenzuordnung
+        verwerfen - sonst waere jede spaetere Ausfahrt eine 'Ausfahrt ohne
+        Bestand'."""
+        for plate in ("AA1", "BB2", "CC3"):
+            self.ctrl.handle_event(ev(plate, Direction.IN))
+        self.assertEqual(self.ctrl.occupancy.known, 3)
+        self.ctrl.handle_button("a", "press")
+        self.assertEqual(self.ctrl.occupancy.known, 3)
+        self.assertEqual(self.ctrl.occupancy.occupancy, 4)
+        # Bekanntes Fahrzeug faehrt aus -> muss sauber zurueckzaehlen
+        d = self.ctrl.handle_event(ev("AA1", Direction.OUT, 120))
+        self.assertEqual(d.reason, "left")
+
+    def test_occupancy_never_negative(self):
+        self.ctrl.set_occupancy(2)
+        for _ in range(10):
+            self.ctrl.handle_button("b", "press")
+        self.assertEqual(self.ctrl.occupancy.occupancy, 0)
+
+    def test_menu_only_edits_capacity(self):
+        self.ctrl.set_occupancy(40)
+        before = self.ctrl.occupancy.occupancy
+        self.ctrl.handle_button("both", "hold")
+        self.assertTrue(self.ctrl.setup_mode)
+        for _ in range(5):
+            self.ctrl.handle_button("a", "press")
+        self.assertEqual(self.ctrl.setup_capacity, 125)
+        self.assertEqual(self.ctrl.occupancy.occupancy, before,
+                         "Bestand darf sich im Menue nicht aendern")
+        self.ctrl.handle_button("both", "hold")
+        self.assertFalse(self.ctrl.setup_mode)
+        self.assertEqual(self.ctrl.occupancy.capacity, 125)
+
+    def test_capacity_never_below_one(self):
+        self.ctrl.handle_button("both", "hold")
+        for _ in range(500):
+            self.ctrl.handle_button("b", "press")
+        self.assertGreaterEqual(self.ctrl.setup_capacity, 1)
+
+    def test_menu_display_shows_capacity(self):
+        self.ctrl.handle_button("both", "hold")
+        self.assertIn("Stellplaetze", " ".join(self.ctrl.hardware.lines))
+
+    def test_gate_only_site_ignores_correction(self):
+        """Ohne Einfahrtkontrolle gibt es keinen Bestand zu korrigieren."""
+        self.ctrl.entry_control = False
+        self.ctrl.handle_button("a", "press")
+        self.assertEqual(self.ctrl.occupancy.occupancy, 0)
+
+
+class TestHardwareWiring(unittest.TestCase):
+    """Diese Luecke hat einen echten Fehler durchgelassen: run.py baut die
+    Pi-Hardware zusammen, wurde aber von keinem Test beruehrt, weil alle
+    anderen im Mock-Modus laufen. Ein umbenannter Parameter fiel deshalb erst
+    beim Start auf dem Geraet auf.
+
+    PiHardware.__init__ fasst kein GPIO an - das passiert erst in start().
+    Deshalb laesst sich der Aufbau auch ohne Raspberry Pi pruefen.
+    """
+
+    def test_build_hardware_pi_matches_config_defaults(self):
+        import run
+        from addonunit.config import DEFAULTS
+        cfg = dict(DEFAULTS["hardware"])
+        cfg["driver"] = "pi"
+        hw = run.build_hardware(cfg)          # darf nicht KeyError werfen
+        self.assertEqual(hw.pins["relay_signal"], DEFAULTS["hardware"]["relay_signal"])
+        self.assertEqual(hw.pins["relay_gate"], DEFAULTS["hardware"]["relay_gate"])
+
+    def test_config_keys_exist_as_constructor_parameters(self):
+        import inspect
+        from addonunit.config import DEFAULTS
+        from addonunit.hardware.pi import PiHardware
+        params = set(inspect.signature(PiHardware.__init__).parameters)
+        for key in DEFAULTS["hardware"]:
+            if key in {"driver", "fan_on_celsius", "fan_off_celsius",
+                       "setup_step_seconds", "setup_exit_seconds"}:
+                continue   # werden nicht an die Hardware durchgereicht
+            self.assertIn(key, params,
+                          f"'{key}' steht in der Config, aber PiHardware "
+                          f"kennt den Parameter nicht")
+
+    def test_missing_key_falls_back_instead_of_crashing(self):
+        import run
+        hw = run.build_hardware({"driver": "pi"})   # voellig leere Sektion
+        self.assertEqual(hw.pins["relay_signal"], 26)
+        self.assertEqual(hw.pins["relay_gate"], 20)
+
+    def test_hex_lcd_address_from_yaml_is_accepted(self):
+        import run
+        hw = run.build_hardware({"driver": "pi", "lcd_address": "0x3f"})
+        self.assertEqual(hw.lcd_address, 0x3F)
+
+
+class TestFrontend(unittest.TestCase):
+    """Ein Syntaxfehler im Frontend-JavaScript ist besonders tueckisch: Die
+    Seite rendert normal, aber kein einziger Klick-Handler wird angehaengt und
+    nichts aktualisiert sich. Ohne Browser-Konsole sieht das aus wie ein
+    Backend-Problem - deshalb wird hier gegengeprueft."""
+
+    HTML = Path(__file__).resolve().parents[1] / "addonunit/web/static/index.html"
+
+    def _script(self) -> str:
+        html = self.HTML.read_text(encoding="utf-8")
+        return html[html.rindex("<script>") + 8: html.rindex("</script>")]
+
+    @unittest.skipUnless(shutil.which("node"), "node nicht vorhanden")
+    def test_javascript_parses(self):
+        import subprocess, tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
+                                         encoding="utf-8") as fh:
+            fh.write(self._script())
+            path = fh.name
+        result = subprocess.run(["node", "--check", path],
+                                capture_output=True, text=True)
+        os.unlink(path)
+        self.assertEqual(result.returncode, 0,
+                         "Frontend-JavaScript ist nicht lauffaehig:\n"
+                         + result.stderr)
+
+    def test_referenced_elements_exist(self):
+        """Ein $("#tippfehler") liefert null, und das naechste .onclick wirft -
+        mit derselben Wirkung wie ein Syntaxfehler."""
+        html = self.HTML.read_text(encoding="utf-8")
+        ids = set(re.findall(r'\bid="([^"]+)"', html))
+        refs = set(re.findall(r'\$\("#([A-Za-z0-9_-]+)"\)', html))
+        self.assertEqual(refs - ids, set(),
+                         "Im Skript referenzierte Elemente fehlen im HTML")
+
+    def test_every_view_has_a_nav_button(self):
+        html = self.HTML.read_text(encoding="utf-8")
+        views = set(re.findall(r'id="view-([a-z]+)"', html))
+        navs = set(re.findall(r'data-view="([a-z]+)"', html))
+        self.assertEqual(views, navs)
+
+    def test_api_paths_have_routes(self):
+        html = self.HTML.read_text(encoding="utf-8")
+        app = (Path(__file__).resolve().parents[1]
+               / "addonunit/web/app.py").read_text(encoding="utf-8")
+        routes = set(re.findall(r'@app\.route\("(/api/[^"<]*)', app))
+        used = set(re.findall(r'["\'](/api/[a-z/]+)', html))
+        missing = {p for p in used
+                   if not any(p.startswith(r.rstrip("/")) for r in routes)}
+        self.assertEqual(missing, set(), f"Ohne passende Route: {missing}")
+
+
+class TestSingleInstance(unittest.TestCase):
+    """Zwei Instanzen schreiben sonst abwechselnd auf dasselbe Display -
+    jede aus ihrer eigenen Datenbank. Das Ergebnis sind widerspruechliche
+    Zahlen zwischen Display und Weboberflaeche."""
+
+    def test_second_instance_is_refused(self):
+        from addonunit.singleton import AlreadyRunning, SingleInstance
+        first = SingleInstance("addonunit-test")
+        first.acquire()
+        try:
+            with self.assertRaises(AlreadyRunning):
+                SingleInstance("addonunit-test").acquire()
+        finally:
+            first.release()
+
+    def test_lock_is_reusable_after_release(self):
+        from addonunit.singleton import SingleInstance
+        a = SingleInstance("addonunit-test2")
+        a.acquire()
+        a.release()
+        b = SingleInstance("addonunit-test2")
+        b.acquire()          # darf nicht scheitern
+        b.release()
+
+    def test_context_manager(self):
+        from addonunit.singleton import AlreadyRunning, SingleInstance
+        with SingleInstance("addonunit-test3"):
+            with self.assertRaises(AlreadyRunning):
+                SingleInstance("addonunit-test3").acquire()
+        SingleInstance("addonunit-test3").acquire()   # nach dem Block frei
+
+
+class TestStopMessage(unittest.TestCase):
+    def test_stopped_screen_fits_and_is_ascii(self):
+        from addonunit import display
+        lines = display.render_stopped("Parkhaus")
+        self.assertEqual(len(lines), 4)
+        for line in lines:
+            self.assertEqual(len(line), 20)
+            line.encode("ascii")
+
+    def test_display_is_not_cleared_on_stop(self):
+        """Ein leergeraeumtes Display sieht aus wie ein Geraet ohne Strom."""
+        import tempfile
+        from ampel_shim import build
+        ctrl, store = build(tempfile.mkdtemp())
+        ctrl.start()
+        ctrl.stop()
+        self.assertIn("gestoppt", " ".join(ctrl.hardware.lines))
+        store.close()
+
+
+class TestDeployment(unittest.TestCase):
+    """Fehler in den Ausrollskripten fallen erst auf dem Geraet auf und sehen
+    dort aus wie Softwarefehler. Deshalb hier gegengeprueft."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def test_install_creates_venv_with_system_site_packages(self):
+        """Ohne den Schalter findet gpiozero keinen Pin-Treiber, faellt auf die
+        experimentelle NativeFactory zurueck und der Dienst laeuft still im
+        Mock-Modus - mit dunklem Display."""
+        script = (self.ROOT / "deploy/install.sh").read_text()
+        self.assertIn("python3 -m venv --system-site-packages", script)
+
+    def test_lgpio_comes_from_apt_not_pip(self):
+        """Ueber pip laesst sich lgpio auf Raspberry Pi OS nicht installieren:
+        kein Wheel vorhanden, und der Quelltextbau scheitert an fehlendem swig.
+        Der Treiber muss deshalb aus dem Systempaket kommen."""
+        req = (self.ROOT / "requirements.txt").read_text()
+        installable = [ln.strip() for ln in req.splitlines()
+                       if ln.strip() and not ln.strip().startswith("#")]
+        self.assertFalse([ln for ln in installable if ln.lower().startswith("lgpio")],
+                         "lgpio darf nicht als pip-Abhaengigkeit stehen")
+        script = (self.ROOT / "deploy/install.sh").read_text()
+        self.assertIn("python3-lgpio", script,
+                      "install.sh muss das Systempaket installieren")
+
+    def test_service_unit_keys_are_in_correct_sections(self):
+        """StartLimitIntervalSec gehoert in [Unit]. In [Service] wird der
+        Schluessel von systemd stillschweigend ignoriert."""
+        unit = (self.ROOT / "deploy/addonunit.service").read_text()
+        sections, current = {}, None
+        for line in unit.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                current = stripped
+                sections[current] = []
+            elif current and stripped and not stripped.startswith("#"):
+                sections[current].append(stripped.split("=", 1)[0])
+        self.assertIn("StartLimitIntervalSec", sections.get("[Unit]", []),
+                      "StartLimitIntervalSec steht nicht in [Unit]")
+        self.assertNotIn("StartLimitIntervalSec", sections.get("[Service]", []))
+
+    def test_service_paths_match_install_target(self):
+        unit = (self.ROOT / "deploy/addonunit.service").read_text()
+        script = (self.ROOT / "deploy/install.sh").read_text()
+        target = re.search(r"^TARGET=(\S+)", script, re.M).group(1)
+        self.assertIn(f"WorkingDirectory={target}", unit)
+        self.assertIn(f"{target}/.venv/bin/python", unit)
+
+    def test_service_user_matches_install_script(self):
+        unit = (self.ROOT / "deploy/addonunit.service").read_text()
+        script = (self.ROOT / "deploy/install.sh").read_text()
+        user = re.search(r"^SERVICE_USER=(\S+)", script, re.M).group(1)
+        self.assertIn(f"User={user}", unit)
+
+
+class TestInstallScriptOrdering(unittest.TestCase):
+    """Ein fehlschlagender MQTT-Broker hat die ganze Installation abgebrochen,
+    weil das Skript mit 'set -e' laeuft und Mosquitto vor systemd kam. Ohne
+    Broker laeuft die Anlage im Simulatorbetrieb weiter - ohne systemd-Unit
+    gar nicht. Die Reihenfolge ist deshalb sicherheitsrelevant."""
+
+    SCRIPT = (Path(__file__).resolve().parents[1] / "deploy/install.sh").read_text()
+
+    def test_systemd_is_enabled_before_optional_parts(self):
+        systemd = self.SCRIPT.index("systemctl enable addonunit")
+        mosquitto = self.SCRIPT.index("setup_mosquitto()")
+        self.assertLess(systemd, mosquitto,
+                        "systemd muss vor dem optionalen Broker eingerichtet sein")
+
+    def test_mosquitto_failure_is_caught(self):
+        self.assertIn("if ! setup_mosquitto; then", self.SCRIPT,
+                      "Broker-Fehler muss abgefangen werden, sonst bricht "
+                      "'set -e' die Installation ab")
+
+    def test_pin_driver_is_verified_and_fatal(self):
+        """Lieber bei der Installation scheitern als spaeter still im
+        Mock-Modus laufen."""
+        self.assertIn('import lgpio', self.SCRIPT)
+        self.assertIn("exit 1", self.SCRIPT)
+
+    def test_existing_listener_is_not_duplicated(self):
+        """Ein zweiter Listener auf 1883 scheitert mit 'Address already in use'."""
+        self.assertIn("listener[[:space:]]+1883", self.SCRIPT)
+
+    def test_script_is_syntactically_valid(self):
+        import subprocess
+        path = Path(__file__).resolve().parents[1] / "deploy/install.sh"
+        r = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class TestServiceSandbox(unittest.TestCase):
+    """ProtectSystem=strict macht das Dateisystem schreibgeschuetzt. lgpio legt
+    beim Import eine Datei im Arbeitsverzeichnis an - ist das nicht freigegeben,
+    scheitert der Import und der Dienst faellt still in den Mock-Modus."""
+
+    UNIT = (Path(__file__).resolve().parents[1]
+            / "deploy/addonunit.service").read_text()
+
+    def _values(self, key: str) -> list[str]:
+        return [ln.split("=", 1)[1].strip()
+                for ln in self.UNIT.splitlines()
+                if ln.strip().startswith(key + "=")]
+
+    def test_working_directory_is_writable(self):
+        workdir = self._values("WorkingDirectory")[0]
+        rw = self._values("ReadWritePaths")
+        self.assertTrue(
+            any(workdir == path or workdir.startswith(path.rstrip("/") + "/")
+                for path in rw),
+            f"WorkingDirectory {workdir} liegt in keinem ReadWritePaths {rw} - "
+            "lgpio kann seine Benachrichtigungsdatei nicht anlegen")
+
+    def test_data_directory_stays_writable(self):
+        rw = self._values("ReadWritePaths")
+        self.assertTrue(any("/opt/addonunit" in path for path in rw))
+
+
+class TestVersion(unittest.TestCase):
+    """Mehrfach ist Zeit dabei verlorengegangen, dass auf dem Geraet ein
+    anderer Stand lief als angenommen. Die Version muss deshalb an allen
+    Stellen ablesbar sein, an denen man nachschaut."""
+
+    def test_version_is_defined(self):
+        from addonunit import __build__, __version__, version_string
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        self.assertRegex(__build__, r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn(__version__, version_string())
+
+    def test_version_appears_in_state(self):
+        import tempfile
+        from addonunit import __version__
+        from ampel_shim import build
+        ctrl, store = build(tempfile.mkdtemp())
+        self.assertEqual(ctrl.state()["version"], __version__)
+        store.close()
+
+    def test_healthz_reports_version(self):
+        app = (Path(__file__).resolve().parents[1]
+               / "addonunit/web/app.py").read_text()
+        health = app[app.index('def healthz'):]
+        self.assertIn("__version__", health[:400])
+
+    def test_install_script_restores_system_site_packages(self):
+        """Ein frueherer venv-Aufruf ohne Schalter setzt pyvenv.cfg zurueck -
+        danach ist der Pin-Treiber unsichtbar und das Display bleibt dunkel."""
+        script = (Path(__file__).resolve().parents[1]
+                  / "deploy/install.sh").read_text()
+        self.assertIn("include-system-site-packages", script)
+
+
+class TestButtonTiming(unittest.TestCase):
+    """Die Tastenlogik der Pi-Hardware laesst sich ohne GPIO pruefen, indem
+    gpiozero durch eine Attrappe ersetzt wird. Genau diese Schicht war bisher
+    ungetestet - und dort steckten die Fehler, die erst am Geraet auffielen."""
+
+    def setUp(self):
+        import types
+        fake = types.ModuleType("gpiozero")
+
+        class FakeButton:
+            def __init__(self, pin, **kw):
+                self.pin = types.SimpleNamespace(number=pin)
+                self.when_pressed = self.when_released = None
+
+            def close(self):
+                pass
+
+        class FakeOut:
+            def __init__(self, pin, **kw):
+                self.value = False
+
+            def on(self):
+                self.value = True
+
+            def off(self):
+                self.value = False
+
+            def close(self):
+                pass
+
+        fake.Button, fake.OutputDevice = FakeButton, FakeOut
+        self._saved = sys.modules.get("gpiozero")
+        sys.modules["gpiozero"] = fake
+
+        from addonunit.hardware.pi import PiHardware
+        self.hw = PiHardware(repeat_delay=0.3, repeat_interval=0.1,
+                             repeat_min_interval=0.02, both_window=0.2,
+                             hold_seconds=0.6, backlight_seconds=0)
+        self.hw._init_lcd = lambda: None
+        self.hw.start()
+        self.events = []
+        self.hw.on_button(lambda b, e: self.events.append((b, e)))
+
+    def tearDown(self):
+        self.hw.stop()
+        if self._saved is not None:
+            sys.modules["gpiozero"] = self._saved
+        else:
+            sys.modules.pop("gpiozero", None)
+
+    def _btn(self, label):
+        return self.hw._buttons[label]
+
+    def test_short_press_fires_once(self):
+        import time
+        self._btn("a").when_pressed()
+        time.sleep(0.25)
+        self._btn("a").when_released()
+        time.sleep(0.15)
+        self.assertEqual(self.events, [("a", "press")])
+
+    def test_holding_repeats_and_accelerates(self):
+        import time
+        self._btn("a").when_pressed()
+        time.sleep(1.2)
+        self._btn("a").when_released()
+        time.sleep(0.1)
+        self.assertGreater(len(self.events), 5,
+                           "Halten muss wiederholt ausloesen")
+        self.assertTrue(all(e == ("a", "press") for e in self.events))
+
+    def test_release_stops_the_repeat(self):
+        import time
+        self._btn("a").when_pressed()
+        time.sleep(0.8)
+        self._btn("a").when_released()
+        count = len(self.events)
+        time.sleep(0.5)
+        self.assertEqual(len(self.events), count,
+                         "Nach dem Loslassen darf nichts mehr kommen")
+
+    def test_both_buttons_open_menu_without_counting(self):
+        """Wer das Menue oeffnet, drueckt nie exakt gleichzeitig. Der zuerst
+        getroffene Taster darf den Bestand trotzdem nicht verstellen."""
+        import time
+        self._btn("a").when_pressed()
+        time.sleep(0.07)
+        self._btn("b").when_pressed()
+        time.sleep(0.9)
+        self._btn("a").when_released()
+        self._btn("b").when_released()
+        time.sleep(0.1)
+        self.assertEqual(self.events, [("both", "hold")])
+
+    def test_single_press_is_not_delayed_beyond_the_window(self):
+        import time
+        start = time.monotonic()
+        self._btn("a").when_pressed()
+        while not self.events and time.monotonic() - start < 1.0:
+            time.sleep(0.01)
+        self._btn("a").when_released()
+        self.assertTrue(self.events)
+        self.assertLess(time.monotonic() - start, 0.5,
+                        "Einzeldruck darf sich nicht spuerbar verzoegern")
+
+
+class TestTopicDirection(unittest.TestCase):
+    """Bei getrennten Kameras fuer Ein- und Ausfahrt meldet jede ihre Richtung
+    relativ zu sich selbst: Ein ausfahrendes Fahrzeug naehert sich der
+    Ausfahrtskamera. Wer das Feld blind uebernimmt, zaehlt jede Ausfahrt als
+    Einfahrt. Der Anbringungsort ist die verlaesslichere Information."""
+
+    def _source(self, **overrides):
+        from addonunit.config import DEFAULTS
+        from addonunit.sources.mqtt import MqttSource
+        cfg = dict(DEFAULTS["mqtt"])
+        cfg.update(overrides)
+        return MqttSource(cfg, {"log_raw": False}, lambda e: None)
+
+    def test_topic_overrides_the_direction_field(self):
+        src = self._source(topic_direction={"anpr/ausfahrt": "out"})
+        event = src.parse({"plate": "AA1", "direction": "approaching"},
+                          topic="anpr/ausfahrt")
+        self.assertEqual(event.direction, Direction.OUT)
+
+    def test_wildcards_work(self):
+        src = self._source(topic_direction={"*/einfahrt/*": "in"})
+        event = src.parse({"plate": "AA1", "direction": "departing"},
+                          topic="parkhaus/einfahrt/cam1")
+        self.assertEqual(event.direction, Direction.IN)
+
+    def test_falls_back_to_the_field_when_topic_unknown(self):
+        src = self._source(topic_direction={"anpr/ausfahrt": "out"})
+        event = src.parse({"plate": "AA1", "direction": "approaching"},
+                          topic="anpr/einfahrt")
+        self.assertEqual(event.direction, Direction.IN)
+
+    def test_without_mapping_nothing_changes(self):
+        src = self._source()
+        event = src.parse({"plate": "AA1", "direction": "departing"},
+                          topic="irgendwas")
+        self.assertEqual(event.direction, Direction.OUT)
+
+
+class TestHttpSource(unittest.TestCase):
+    """Die Kameras schieben ihre Ergebnisse ohnehin per HTTP POST an die Cloud.
+    Nimmt das Feld 'URL(s)' mehrere Ziele an, laesst sich der Pi als zweites
+    eintragen - dann entfaellt der MQTT-Broker als eigenes Bauteil."""
+
+    def setUp(self):
+        import tempfile
+        from addonunit.config import DEFAULTS
+        from addonunit.sources.http import HttpSource
+        self.events = []
+        cfg = dict(DEFAULTS["mqtt"])
+        cfg.update(plate_path="results.0.plate",
+                   direction_path="results.0.direction",
+                   topic_direction={"einfahrt": "in", "ausfahrt": "out"})
+        self.src = HttpSource(
+            cfg,
+            {"log_raw": False, "http_token": "geheim",
+             "raw_log_path": tempfile.mkdtemp() + "/raw.jsonl"},
+            self.events.append)
+
+    def _post(self, plate, direction, source):
+        return self.src.handle(
+            {"results": [{"plate": plate, "direction": direction}]},
+            source=source)
+
+    def test_path_beats_the_direction_field(self):
+        """Beide Kameras melden 'approaching' - eine Einfahrt, eine Ausfahrt."""
+        self._post("MZ-AB 123", "approaching", "einfahrt")
+        self._post("MZ-AB 123", "approaching", "ausfahrt")
+        self.assertEqual([e.direction for e in self.events],
+                         [Direction.IN, Direction.OUT])
+
+    def test_plate_is_normalised(self):
+        self._post("MZ-AB 123", "approaching", "einfahrt")
+        self.assertEqual(self.events[0].plate, "MZAB123")
+
+    def test_batch_of_events_in_one_post(self):
+        result = self.src.handle(
+            [{"results": [{"plate": "AA1", "direction": "x"}]},
+             {"results": [{"plate": "BB2", "direction": "x"}]}],
+            source="einfahrt")
+        self.assertEqual(result, {"received": 2, "accepted": 2})
+
+    def test_unusable_event_does_not_break_the_rest(self):
+        """Die Kamera darf nicht in eine Wiederholungsschleife geraten, nur
+        weil ein einzelnes Ereignis unbrauchbar ist."""
+        result = self.src.handle(
+            [{"results": [{"plate": "", "direction": "x"}]},
+             {"results": [{"plate": "CC3", "direction": "x"}]}],
+            source="einfahrt")
+        self.assertEqual(result["accepted"], 1)
+        self.assertEqual(self.src.parse_failures, 1)
+
+    def test_token_check(self):
+        self.assertTrue(self.src.check_token("geheim"))
+        self.assertFalse(self.src.check_token("falsch"))
+        self.assertFalse(self.src.check_token(None))
+
+    def test_without_token_everything_passes(self):
+        from addonunit.config import DEFAULTS
+        from addonunit.sources.http import HttpSource
+        open_src = HttpSource(dict(DEFAULTS["mqtt"]),
+                              {"log_raw": False}, lambda e: None)
+        self.assertTrue(open_src.check_token(None))
+
+    def test_status_reports_type(self):
+        self.assertEqual(self.src.status()["type"], "http")
+
+
+class TestCameraRegistry(unittest.TestCase):
+    """Kameras werden ueber die MAC identifiziert, nicht ueber IP oder Topic:
+    Die MAC klebt am Geraet, IP-Adressen aendern sich und Topics werden beim
+    Einrichten vertippt."""
+
+    def setUp(self):
+        import tempfile
+        from addonunit.cameras import CameraRegistry
+        from addonunit.store import Store
+        self.store = Store(tempfile.mkdtemp() + "/c.db")
+        self.reg = CameraRegistry(self.store)
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_mac_notation_does_not_matter(self):
+        from addonunit.cameras import normalise_mac
+        for variant in ["AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff",
+                        "aabbccddeeff", "AA BB CC DD EE FF"]:
+            self.assertEqual(normalise_mac(variant), "AABBCCDDEEFF")
+
+    def test_invalid_mac_is_rejected(self):
+        from addonunit.cameras import normalise_mac
+        self.assertEqual(normalise_mac("AA:BB:CC"), "")
+        self.assertEqual(normalise_mac(None), "")
+
+    def test_unknown_camera_registers_itself(self):
+        camera, reason = self.reg.resolve("AA:BB:CC:00:00:01")
+        self.assertIsNotNone(camera)
+        self.assertIn("nicht zugeordnet", reason)
+        self.assertEqual(len(self.store.camera_rows()), 1)
+
+    def test_unassigned_camera_is_not_guessed(self):
+        """Ein falsch herum gezaehltes Fahrzeug ist schlimmer als ein nicht
+        gezaehltes."""
+        _, reason = self.reg.resolve("AA:BB:CC:00:00:01")
+        self.assertNotEqual(reason, "ok")
+
+    def test_assigned_camera_resolves(self):
+        self.store.add_camera("AA:BB:CC:00:00:01", name="Nord", direction="in")
+        self.reg.invalidate()
+        camera, reason = self.reg.resolve("aabbcc000001")
+        self.assertEqual(reason, "ok")
+        self.assertEqual(camera.as_direction(), Direction.IN)
+
+    def test_deactivated_camera_is_ignored(self):
+        self.store.add_camera("AA1BB2CC3DD4", direction="in", active=False)
+        self.reg.invalidate()
+        _, reason = self.reg.resolve("AA1BB2CC3DD4")
+        self.assertEqual(reason, "deaktiviert")
+
+    def test_invalid_direction_rejected(self):
+        with self.assertRaises(ValueError):
+            self.store.add_camera("AA1BB2CC3DD4", direction="seitwaerts")
+
+    def test_summary_counts(self):
+        self.store.add_camera("AA1BB2CC3DD4", direction="in")
+        self.store.add_camera("BB1BB2CC3DD4", direction=None)
+        self.reg.invalidate()
+        summary = self.reg.summary()
+        self.assertEqual(summary["total"], 2)
+        self.assertEqual(summary["assigned"], 1)
+        self.assertEqual(summary["unassigned"], 1)
+
+
+class TestCameraDirectionWins(unittest.TestCase):
+    """Rangfolge: Kameraverwaltung schlaegt Pfad, Pfad schlaegt Richtungsfeld."""
+
+    def setUp(self):
+        import tempfile
+        from addonunit.cameras import CameraRegistry
+        from addonunit.config import DEFAULTS
+        from addonunit.sources.mapping import PayloadMapper
+        from addonunit.store import Store
+        self.store = Store(tempfile.mkdtemp() + "/c.db")
+        self.reg = CameraRegistry(self.store)
+        cfg = dict(DEFAULTS["mqtt"])
+        cfg.update(mac_path="device.mac", topic_direction={"einfahrt": "in"})
+        self.mapper = PayloadMapper(cfg, self.reg)
+
+    def tearDown(self):
+        self.store.close()
+
+    def _msg(self, mac, direction="approaching"):
+        return {"device": {"mac": mac},
+                "plate": "MZ-AB 123", "direction": direction}
+
+    def test_registry_beats_path_and_field(self):
+        self.store.add_camera("AA1BB2CC3DD4", name="Ausfahrt", direction="out")
+        self.reg.invalidate()
+        event = self.mapper.parse(self._msg("AA1BB2CC3DD4"), source="einfahrt")
+        self.assertEqual(event.direction, Direction.OUT)
+        self.assertEqual(event.camera, "Ausfahrt")
+
+    def test_unassigned_camera_blocks_the_event(self):
+        """Auch wenn Pfad und Feld eine Richtung haetten - eine bekannte,
+        aber unzugeordnete Kamera wird nicht ueberstimmt."""
+        self.reg.resolve("AA1BB2CC3DD4")
+        self.assertIsNone(self.mapper.parse(self._msg("AA1BB2CC3DD4"),
+                                            source="einfahrt"))
+
+    def test_without_mac_the_path_still_works(self):
+        event = self.mapper.parse({"plate": "AA1", "direction": "x"},
+                                  source="einfahrt")
+        self.assertEqual(event.direction, Direction.IN)
+
+    def test_event_counter_increases(self):
+        self.store.add_camera("AA1BB2CC3DD4", direction="in")
+        self.reg.invalidate()
+        self.mapper.parse(self._msg("AA1BB2CC3DD4"))
+        row = [c for c in self.store.camera_rows()
+               if c["mac"] == "AA1BB2CC3DD4"][0]
+        self.assertEqual(row["event_count"], 1)
+        self.assertEqual(row["last_plate"], "MZAB123")
+
+
+class TestPayloadTolerance(unittest.TestCase):
+    """ANPR-Kameras senden ihre Ergebnisse sehr unterschiedlich: reines JSON,
+    multipart mit Bildern, oder ein Formularfeld mit JSON darin. Eine Kamera,
+    deren POST abgelehnt wird, wiederholt endlos und staut auf - im Feld
+    sichtbar als 'results pending'. Deshalb wird hier moeglichst viel
+    angenommen und im Zweifel trotzdem mit 200 geantwortet."""
+
+    def setUp(self):
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ampel_shim import build
+        from addonunit.sources.http import HttpSource
+        from addonunit.web.app import create_app
+        self.tmp = tempfile.mkdtemp()
+        self.ctrl, self.store = build(self.tmp)
+        self.ctrl.config["mqtt"].update(plate_path="results.0.plate",
+                                        direction_path="results.0.direction")
+        self.ctrl.config["web"].update(auth_enabled=False, max_upload_mb=32)
+        self.ctrl.source = HttpSource(
+            self.ctrl.config["mqtt"],
+            {"log_raw": False, "http_token": "t",
+             "raw_log_path": self.tmp + "/raw.jsonl"},
+            self.ctrl.handle_event, registry=self.ctrl.cameras)
+        self.client = create_app(self.ctrl, self.ctrl.config).test_client()
+        self.url = "/api/lpr/einfahrt?token=t"
+
+    def tearDown(self):
+        self.store.close()
+
+    @staticmethod
+    def _image():
+        import io
+        return io.BytesIO(b"\xff\xd8\xff" + b"x" * 50_000)
+
+    @staticmethod
+    def _json(plate):
+        import json as _json
+        return _json.dumps({"results": [{"plate": plate, "direction": "in"}]})
+
+    def test_plain_json(self):
+        r = self.client.post(self.url,
+                             json={"results": [{"plate": "AA 1",
+                                                "direction": "in"}]})
+        self.assertEqual(r.get_json()["accepted"], 1)
+
+    def test_multipart_with_image(self):
+        """Der wahrscheinlichste Fall, wenn Kennzeichenbilder mitgehen."""
+        r = self.client.post(self.url, content_type="multipart/form-data",
+                             data={"json": self._json("BB 2"),
+                                   "image": (self._image(), "auto.jpg")})
+        self.assertEqual(r.get_json()["accepted"], 1)
+
+    def test_multipart_with_unknown_field_name(self):
+        r = self.client.post(self.url, content_type="multipart/form-data",
+                             data={"beliebig": self._json("CC 3"),
+                                   "img": (self._image(), "auto.jpg")})
+        self.assertEqual(r.get_json()["accepted"], 1)
+
+    def test_json_with_wrong_content_type(self):
+        r = self.client.post(self.url, data=self._json("EE 5"),
+                             content_type="text/plain")
+        self.assertEqual(r.get_json()["accepted"], 1)
+
+    def test_unreadable_payload_still_answers_200(self):
+        """Ein 4xx wuerde die Kamera in eine Wiederholungsschleife schicken."""
+        r = self.client.post(self.url, data=self._image().read(),
+                             content_type="application/octet-stream")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("warning", r.get_json())
+
+    def test_oversized_upload_answers_200(self):
+        self.ctrl.config["web"]["max_upload_mb"] = 1
+        from addonunit.web.app import create_app
+        client = create_app(self.ctrl, self.ctrl.config).test_client()
+        r = client.post(self.url, data=b"x" * (2 * 1024 * 1024),
+                        content_type="application/octet-stream")
+        self.assertEqual(r.status_code, 200)
+
+    def test_wrong_token_is_still_refused(self):
+        """Toleranz beim Format heisst nicht Toleranz bei der Berechtigung."""
+        r = self.client.post("/api/lpr/einfahrt?token=falsch",
+                             json={"plate": "X", "direction": "in"})
+        self.assertEqual(r.status_code, 401)
+
+
+class TestReset(unittest.TestCase):
+    """Nach einem Werkstatttest mit echten Fahrzeugen muessen die Kennzeichen
+    weg, bevor das Geraet ausgeliefert wird - sie sind personenbezogene Daten.
+    Abgestuft, weil 'Protokoll leeren' und 'Anlage zuruecksetzen' zwei
+    verschiedene Dinge sind."""
+
+    def setUp(self):
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ampel_shim import build
+        self.ctrl, self.store = build(tempfile.mkdtemp())
+        self.serial = self.ctrl.config["device"]["serial"]
+        self.store.add_whitelist("AA1", label="Hausmeister")
+        self.store.add_camera("AABBCCDDEEFF", name="Nord", direction="in")
+        self.ctrl.cameras.invalidate()
+        for plate in ("MZ1", "MZ2", "MZ3"):
+            self.ctrl.handle_event(ev(plate, Direction.IN))
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_events_scope_keeps_everything_else(self):
+        before = self.ctrl.occupancy.occupancy
+        self.ctrl.reset("events")
+        self.assertEqual(self.store.recent_events(10), [])
+        self.assertEqual(len(self.store.list_whitelist()), 1)
+        self.assertEqual(len(self.store.camera_rows()), 1)
+        self.assertEqual(self.ctrl.occupancy.occupancy, before)
+
+    def test_state_scope_clears_the_counter(self):
+        self.ctrl.reset("state")
+        self.assertEqual(self.ctrl.occupancy.occupancy, 0)
+        self.assertEqual(len(self.store.list_whitelist()), 1,
+                         "Whitelist darf hier noch nicht weg sein")
+
+    def test_factory_scope_clears_whitelist_and_cameras(self):
+        self.ctrl.reset("factory")
+        self.assertEqual(self.store.list_whitelist(), [])
+        self.assertEqual(self.store.camera_rows(), [])
+        self.assertEqual(self.ctrl.occupancy.occupancy, 0)
+
+    def test_serial_survives_factory_reset(self):
+        """Die Kennung identifiziert die Hardware, nicht die Daten darauf."""
+        self.ctrl.reset("factory")
+        overrides = self.store.load_state("settings_overrides")
+        self.assertEqual(overrides["device"]["serial"], self.serial)
+
+    def test_statistics_are_cleared_too(self):
+        self.ctrl.handle_event(ev("MZ1", Direction.IN, 1))   # Doppellesung
+        self.assertGreater(self.ctrl.occupancy.stat_duplicates, 0)
+        self.ctrl.reset("state")
+        self.assertEqual(self.ctrl.occupancy.stat_duplicates, 0)
+
+    def test_unknown_scope_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.ctrl.reset("alles")
+
+    def test_counter_does_not_come_back_after_reset(self):
+        """Ohne Nachziehen des laufenden Zustands schriebe der naechste
+        Speichervorgang die alten Zahlen zurueck in die Datenbank."""
+        self.ctrl.reset("state")
+        self.ctrl._persist()
+        saved = self.store.load_state("occupancy")
+        self.assertEqual(saved["unknown"], 0)
+        self.assertEqual(saved["present"], {})
+
+
+class TestResetApi(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ampel_shim import build
+        from addonunit.web.app import create_app
+        self.ctrl, self.store = build(tempfile.mkdtemp())
+        self.ctrl.config["web"]["auth_enabled"] = False
+        self.client = create_app(self.ctrl, self.ctrl.config).test_client()
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_confirmation_is_required(self):
+        """Ein versehentlicher POST darf nicht die Anlage leeren."""
+        r = self.client.post("/api/reset", json={"scope": "factory"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_unknown_scope_gives_400(self):
+        r = self.client.post("/api/reset",
+                             json={"scope": "alles", "confirm": True})
+        self.assertEqual(r.status_code, 400)
+
+    def test_valid_request_works(self):
+        r = self.client.post("/api/reset",
+                             json={"scope": "events", "confirm": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.get_json()["ok"])
+
+
+class TestMotionDirection(unittest.TestCase):
+    """Arvoo meldet unter velocity.direction nur "S" (Fahrzeug faehrt auf die
+    Kamera zu) oder "N" (faehrt weg) - keine Ein-/Ausfahrt. Was das bedeutet,
+    haengt an der Montage: Eine Kamera an der Ausfahrt sieht einfahrende
+    Fahrzeuge von hinten. Ohne diese Unterscheidung zaehlt sie jede Ausfahrt
+    als Einfahrt."""
+
+    def setUp(self):
+        import tempfile
+        from addonunit.cameras import CameraRegistry
+        from addonunit.config import DEFAULTS
+        from addonunit.sources.mapping import PayloadMapper
+        from addonunit.store import Store
+        self.store = Store(tempfile.mkdtemp() + "/c.db")
+        self.reg = CameraRegistry(self.store)
+        cfg = dict(DEFAULTS["mqtt"])
+        cfg.update(mac_path="mac",
+                   plate_path="object.licensePlate.textNormalized",
+                   confidence_path="object.licensePlate.confidence",
+                   direction_path="")
+        self.mapper = PayloadMapper(cfg, self.reg)
+
+    def tearDown(self):
+        self.store.close()
+
+    def _arvoo(self, mac, motion):
+        """Nachbildung des echten Arvoo-Aufbaus."""
+        return {"mac": mac,
+                "object": {"licensePlate": {"text": "XX:T_123",
+                                            "textNormalized": "XX:T123",
+                                            "confidence": 906}},
+                "velocity": {"direction": motion, "speed": 0}}
+
+    def test_entry_camera(self):
+        self.store.add_camera("AA1BB2CC3DD4", name="Einfahrt", direction="in")
+        self.reg.invalidate()
+        self.assertEqual(
+            self.mapper.parse(self._arvoo("AA1BB2CC3DD4", "S")).direction,
+            Direction.IN, "auf die Einfahrtskamera zu = Einfahrt")
+        self.assertEqual(
+            self.mapper.parse(self._arvoo("AA1BB2CC3DD4", "N")).direction,
+            Direction.OUT, "von der Einfahrtskamera weg = Ausfahrt")
+
+    def test_exit_camera_is_mirrored(self):
+        """Der Fall, der ohne Verrechnung falsch herum zaehlen wuerde."""
+        self.store.add_camera("BB1BB2CC3DD4", name="Ausfahrt", direction="out")
+        self.reg.invalidate()
+        self.assertEqual(
+            self.mapper.parse(self._arvoo("BB1BB2CC3DD4", "S")).direction,
+            Direction.OUT, "auf die Ausfahrtskamera zu = Ausfahrt")
+        self.assertEqual(
+            self.mapper.parse(self._arvoo("BB1BB2CC3DD4", "N")).direction,
+            Direction.IN, "von der Ausfahrtskamera weg = Einfahrt")
+
+    def test_plate_is_read_and_normalised(self):
+        self.store.add_camera("AA1BB2CC3DD4", direction="in")
+        self.reg.invalidate()
+        event = self.mapper.parse(self._arvoo("AA1BB2CC3DD4", "S"))
+        self.assertEqual(event.plate, "XXT123")
+
+    def test_confidence_in_permille_becomes_fraction(self):
+        """906 sind Promille - ungerechnet staende in der Oberflaeche 90600 %."""
+        self.store.add_camera("AA1BB2CC3DD4", direction="in")
+        self.reg.invalidate()
+        event = self.mapper.parse(self._arvoo("AA1BB2CC3DD4", "S"))
+        self.assertAlmostEqual(event.confidence, 0.906, places=3)
+
+    def test_percent_and_fraction_also_work(self):
+        from addonunit.sources.mapping import _as_float
+        self.assertAlmostEqual(_as_float(906), 0.906)    # Promille
+        self.assertAlmostEqual(_as_float(90.6), 0.906)   # Prozent
+        self.assertAlmostEqual(_as_float(0.906), 0.906)  # Bruchteil
+        self.assertIsNone(_as_float(None))
+
+    def test_missing_motion_falls_back_to_camera_default(self):
+        self.store.add_camera("AA1BB2CC3DD4", direction="in")
+        self.reg.invalidate()
+        event = self.mapper.parse({"mac": "AA1BB2CC3DD4",
+                                   "object": {"licensePlate":
+                                              {"textNormalized": "AA1"}}})
+        self.assertEqual(event.direction, Direction.IN)
+
+    def test_unknown_motion_value_falls_back(self):
+        self.store.add_camera("AA1BB2CC3DD4", direction="in")
+        self.reg.invalidate()
+        event = self.mapper.parse(self._arvoo("AA1BB2CC3DD4", "SW"))
+        self.assertEqual(event.direction, Direction.IN)
+
+
+class TestRepository(unittest.TestCase):
+    """Was ins Repository gelangt, landet bei jedem Klon auf jeder Anlage -
+    und auf GitHub. Zugangsdaten und Kennzeichen duerfen dort nicht hin."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def test_gitignore_protects_secrets_and_personal_data(self):
+        ignore = (self.ROOT / ".gitignore").read_text()
+        for pattern in ("config.yaml", "data/", "*.db", "*.jsonl", ".venv/"):
+            self.assertIn(pattern, ignore, f"{pattern} fehlt in .gitignore")
+
+    def test_install_never_overwrites_plant_config(self):
+        """Eine config.yaml im Arbeitsverzeichnis darf die der Anlage nicht
+        ueberschreiben - sonst reisst ein Update die Einstellungen weg."""
+        script = (self.ROOT / "deploy/install.sh").read_text()
+        self.assertIn("--exclude='config.yaml'", script)
+        self.assertIn("--exclude='.git'", script)
+
+    def test_update_script_is_valid(self):
+        import subprocess
+        r = subprocess.run(["bash", "-n", str(self.ROOT / "deploy/update.sh")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_update_refuses_local_changes(self):
+        """Ein git pull ueber lokale Aenderungen wuerde sie verlieren."""
+        script = (self.ROOT / "deploy/update.sh").read_text()
+        self.assertIn("git status --porcelain", script)
+        self.assertIn("--ff-only", script)
+
+    def test_revision_is_part_of_version_string(self):
+        """Zwischen zwei Freigaben sagt nur der Commit, welcher Code laeuft."""
+        import addonunit
+        if addonunit.__revision__:
+            self.assertIn(addonunit.__revision__, addonunit.version_string())
+
+    def test_no_real_credentials_in_example_config(self):
+        example = (self.ROOT / "config.example.yaml").read_text()
+        self.assertNotIn("api-key=", example)
+        self.assertIn('http_token: ""', example)
+
+
+class TestNoRealPlates(unittest.TestCase):
+    """Kennzeichen sind personenbezogene Daten. Ein echtes Kennzeichen aus
+    einem Testaufbau war schon einmal in die Tests geraten und waere mit dem
+    Repository auf GitHub gelandet. Fuer Tests nur Fantasiekennzeichen
+    verwenden - 'XX' ist kein vergebenes Unterscheidungszeichen."""
+
+    KNOWN_REAL = ("SUL772", "SU:L772", "SU:L_772")
+
+    def test_no_known_real_plate_in_repository(self):
+        root = Path(__file__).resolve().parents[1]
+        for path in root.rglob("*"):
+            if not path.is_file() or ".git" in path.parts or \
+                    path.suffix not in {".py", ".md", ".yaml", ".html", ".sh", ".yml"}:
+                continue
+            if path.name == "test_logic.py":
+                # Diese Klasse selbst nennt die Kennzeichen, um sie zu suchen
+                text = path.read_text(encoding="utf-8").split(
+                    "class TestNoRealPlates")[0]
+            else:
+                text = path.read_text(encoding="utf-8")
+            for plate in self.KNOWN_REAL:
+                self.assertNotIn(plate, text,
+                                 f"Echtes Kennzeichen {plate} in {path.name}")
+
+
+class TestNoSilentDemo(unittest.TestCase):
+    """Erfundene Daten auf einem Seriengeraet sind gefaehrlich: Ein Simulator
+    schaltet die echte Ampel nach Phantasiefahrzeugen, und Demodaten in der
+    Oberflaeche lassen eine ausgefallene Anlage wie eine laufende aussehen."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def test_plant_template_is_productive(self):
+        """install.sh kopiert diese Vorlage auf jede neue Anlage."""
+        import yaml
+        cfg = yaml.safe_load((self.ROOT / "config.example.yaml").read_text())
+        self.assertEqual(cfg["hardware"]["driver"], "pi")
+        self.assertNotEqual(cfg["source"]["type"], "simulator")
+
+    def test_frontend_demo_only_for_local_file(self):
+        html = (self.ROOT / "addonunit/web/static/index.html").read_text()
+        catch = html[html.index("async function refresh()"):]
+        catch = catch[:catch.index("\n}\n")]
+        self.assertIn('location.protocol==="file:"', catch,
+                      "Demodaten duerfen nur bei lokal geoeffneter Datei erscheinen")
+        self.assertIn("showOffline()", catch)
+
+    def test_simulator_is_flagged_in_state_and_display(self):
+        import tempfile
+        from ampel_shim import build
+        from addonunit.sources.simulator import SimulatorSource
+        ctrl, store = build(tempfile.mkdtemp())
+        ctrl.source = SimulatorSource(ctrl.config["simulator"],
+                                      ctrl.config["source"], ctrl.handle_event)
+        self.assertTrue(ctrl.state()["simulated"])
+        ctrl._apply_outputs()
+        self.assertIn("SIMULATION", ctrl.hardware.lines[0])
+        store.close()
+
+    def test_real_source_is_not_flagged(self):
+        import tempfile
+        from ampel_shim import build
+        from addonunit.sources.http import HttpSource
+        ctrl, store = build(tempfile.mkdtemp())
+        ctrl.source = HttpSource(ctrl.config["mqtt"], {"log_raw": False},
+                                 ctrl.handle_event)
+        self.assertFalse(ctrl.state()["simulated"])
+        ctrl._apply_outputs()
+        self.assertNotIn("SIMULATION", ctrl.hardware.lines[0])
+        store.close()

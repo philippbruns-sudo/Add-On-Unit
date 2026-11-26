@@ -1,0 +1,1200 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add-On-Unit · Steuerung</title>
+<style>
+:root{
+  --orange:#f26522; --orange-dk:#d9541a; --orange-lt:#fff1ea;
+  --slate:#5b6b7c; --slate-dk:#4a5867;
+  --text:#3a4650; --muted:#8b98a5; --border:#e2e7ec; --line:#eef1f4;
+  --bg:#f4f6f8; --card:#fff;
+  --green:#28a745; --green-lt:#eaf7ee;
+  --red:#dc3545; --red-lt:#fdecee;
+  --blue:#2b7cd3; --blue-lt:#eaf2fc;
+  --amber:#e8a317; --amber-lt:#fdf6e6;
+  --ui:"Segoe UI",Roboto,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  --r:5px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--ui);font-size:14px;line-height:1.5}
+.app{display:grid;grid-template-columns:290px 1fr;min-height:100vh;align-items:start}
+
+/* ---------- Seitenleiste ---------- */
+.sidebar{padding:14px;display:flex;flex-direction:column;gap:14px;position:sticky;top:0}
+.brand{background:var(--card);border:1px solid var(--border);border-radius:var(--r);padding:16px 18px;display:flex;align-items:center;gap:12px}
+.brand-mark{width:46px;height:46px;border-radius:8px;background:var(--orange);display:grid;place-items:center;flex:none}
+.brand-mark span{color:#fff;font-size:28px;font-weight:800;line-height:1}
+.brand-name{font-size:21px;font-weight:800;letter-spacing:-.02em;line-height:1.1}
+.brand-name .a{color:var(--orange)}
+.brand-name .b{color:var(--slate);font-weight:600}
+
+.navcard{background:var(--card);border:1px solid var(--border);border-radius:var(--r);padding:12px}
+.nav{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.nav button{
+  background:var(--slate);color:#fff;border:0;border-radius:4px;
+  padding:11px 8px;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;gap:6px;
+}
+.nav button:hover{background:var(--slate-dk)}
+.nav button.on{background:var(--orange)}
+.nav button.wide{grid-column:1/-1}
+.nav button:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--r)}
+.card-pad{padding:14px}
+.sect-label{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);font-weight:700;margin-bottom:9px}
+.side-stat{display:flex;justify-content:space-between;padding:6px 0;font-size:13px;border-bottom:1px solid var(--line);gap:10px}
+.side-stat:last-child{border:0}
+.side-stat b{font-variant-numeric:tabular-nums;text-align:right}
+.foot{font-size:11px;color:#b3bcc5;padding:4px 6px;line-height:1.7}
+
+/* ---------- Hauptbereich ---------- */
+main{padding:16px 18px 40px;min-width:0}
+.page-head{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.page-head .ico{font-size:18px}
+.page-head h1{font-size:19px;font-weight:700;margin:0;color:#2f3a44}
+.view{display:none}
+.view.on{display:block}
+
+/* ---------- Fortschrittskarte ---------- */
+.progress-card{padding:16px 18px;margin-bottom:14px}
+.progress-top{display:flex;align-items:flex-start;gap:20px;flex-wrap:wrap}
+.progress-top .grow{flex:1;min-width:220px}
+.pct{font-size:26px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+.bar{height:9px;background:#e9edf1;border-radius:5px;overflow:hidden;margin-top:12px}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#31c4b4,#2b9fd3);border-radius:5px;transition:width .4s ease}
+.bar.warn i{background:linear-gradient(90deg,#f0a92c,#f26522)}
+.bar.full i{background:linear-gradient(90deg,#e8574a,#dc3545)}
+.pills{display:flex;gap:8px;flex-wrap:wrap}
+.pill{border:1px solid var(--border);border-radius:4px;padding:6px 14px;text-align:center;min-width:76px;background:#fff}
+.pill .l{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:var(--muted);display:block}
+.pill .n{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums}
+.pill.g{border-color:#bfe3c8;background:var(--green-lt)} .pill.g .l,.pill.g .n{color:#1e7e34}
+.pill.o{border-color:#f7cdb4;background:var(--orange-lt)} .pill.o .l,.pill.o .n{color:var(--orange-dk)}
+
+/* ---------- Statusbanner Einfahrt ---------- */
+.banner{display:flex;align-items:center;gap:20px;padding:20px 22px;border-radius:var(--r);border:1px solid;margin-bottom:14px}
+.banner.free{background:var(--green-lt);border-color:#bfe3c8}
+.banner.shut{background:var(--red-lt);border-color:#f3c2c7}
+.signal{width:52px;height:96px;border-radius:9px;background:#3d4750;padding:7px;display:flex;flex-direction:column;gap:7px;flex:none}
+.lamp{flex:1;border-radius:50%;background:#2b333a;transition:background .25s,box-shadow .25s}
+.lamp.r.on{background:#ff4436;box-shadow:0 0 16px rgba(255,68,54,.75)}
+.lamp.g.on{background:#2ee06a;box-shadow:0 0 16px rgba(46,224,106,.75)}
+.banner h2{margin:0;font-size:22px;font-weight:700}
+.banner.free h2{color:#1e7e34} .banner.shut h2{color:#b02a37}
+.banner p{margin:3px 0 0;font-size:13px;color:var(--muted)}
+.banner .mode-note{margin-top:6px;font-size:12px;font-weight:600;color:var(--orange-dk)}
+
+/* ---------- Karten-Raster ---------- */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:14px;align-items:start}
+.card-head{padding:11px 16px;border-bottom:1px solid var(--line);font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#5d6a76;display:flex;align-items:center;gap:7px}
+.card-body{padding:14px 16px}
+
+/* ---------- Formulare ---------- */
+.field{margin-bottom:13px}
+.field:last-child{margin-bottom:0}
+.field label{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:5px}
+.hint{font-size:11.5px;color:#a5b0ba;margin-top:5px;line-height:1.45}
+input[type=text],input[type=number],input[type=date]{
+  width:100%;padding:8px 10px;border:1px solid #d6dce2;border-radius:4px;
+  font:inherit;font-size:13.5px;color:var(--text);background:#fff;
+}
+input:focus{outline:0;border-color:var(--orange);box-shadow:0 0 0 3px rgba(242,101,34,.13)}
+.inline{display:flex;gap:8px;align-items:flex-start}
+.inline .field{flex:1;margin-bottom:0}
+
+.btn{border:1px solid transparent;border-radius:4px;padding:8px 15px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;background:#eef1f4;color:#55626e}
+.btn:hover{filter:brightness(.96)}
+.btn:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+.btn-o{background:var(--orange);color:#fff}
+.btn-g{background:var(--green);color:#fff}
+.btn-r{background:var(--red);color:#fff}
+.btn-ghost{background:#fff;border-color:#d6dce2;color:#55626e}
+.btn-sm{padding:4px 10px;font-size:11.5px}
+.btn-big{padding:13px 24px;font-size:15px}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.btnrow{display:flex;gap:8px;flex-wrap:wrap}
+.seg{display:flex;border:1px solid #d6dce2;border-radius:4px;overflow:hidden}
+.seg button{flex:1;border:0;background:#fff;padding:8px 6px;font:inherit;font-size:12.5px;font-weight:600;color:#67737f;cursor:pointer;border-right:1px solid #e6eaee}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--orange);color:#fff}
+.seg button.on.red{background:var(--red)} .seg button.on.green{background:var(--green)}
+
+/* ---------- Tabellen ---------- */
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700;padding:11px 14px;border-bottom:1px solid var(--border);white-space:nowrap;background:#fbfcfd}
+td{padding:11px 14px;border-bottom:1px solid var(--line);font-size:13.5px;vertical-align:middle}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#fafbfc}
+.plate{font-weight:700;letter-spacing:.04em;font-family:ui-monospace,Menlo,Consolas,monospace;white-space:nowrap}
+.tag{display:inline-block;padding:3px 10px;border-radius:3px;font-size:11px;font-weight:700;white-space:nowrap}
+.tag.g{background:var(--green);color:#fff}
+.tag.b{background:var(--blue);color:#fff}
+.tag.a{background:var(--amber);color:#fff}
+.tag.n{background:#e9edf1;color:#78848f}
+.tag.og{background:var(--green-lt);color:#1e7e34;border:1px solid #bfe3c8}
+.tag.orj{background:var(--red-lt);color:#b02a37;border:1px solid #f3c2c7}
+.empty{text-align:center;color:var(--muted);padding:30px 14px;font-size:13px}
+.muted{color:var(--muted)}
+.nowrap{white-space:nowrap}
+
+.banner-msg{padding:10px 14px;border-radius:4px;font-size:13px;margin-bottom:12px;display:none}
+.banner-msg.ok{background:var(--green-lt);color:#1e7e34;border:1px solid #bfe3c8;display:block}
+.banner-msg.err{background:var(--red-lt);color:#b02a37;border:1px solid #f3c2c7;display:block}
+
+@media(max-width:900px){
+  .app{grid-template-columns:1fr}
+  .sidebar{position:static}
+}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark"><span>P</span></div>
+      <div class="brand-name"><span class="a">ADD-ON</span><br><span class="b">UNIT</span></div>
+    </div>
+
+    <div class="navcard">
+      <nav class="nav">
+        <button data-view="einfahrt" class="on">🚦 Einfahrt</button>
+        <button data-view="tor">🚧 Torsteuerung</button>
+        <button data-view="kameras">🎥 Kameras</button>
+        <button data-view="ereignisse">📋 Protokoll</button>
+        <button data-view="einstellungen">⚙️ Einstellungen</button>
+      </nav>
+    </div>
+
+    <div class="card card-pad">
+      <div class="sect-label">Anlagenstatus</div>
+      <div class="side-stat"><span>Kameraverbindung</span><b id="s-link">–</b></div>
+      <div class="side-stat"><span>Signal</span><b id="s-signal">–</b></div>
+      <div class="side-stat"><span>Torsteuerung</span><b id="s-gate">–</b></div>
+      <div class="side-stat"><span>CPU-Temperatur</span><b id="s-temp">–</b></div>
+      <div class="side-stat"><span>Laufzeit</span><b id="s-up">–</b></div>
+      <div class="side-stat"><span>Kameras</span><b id="s-cams">–</b></div>
+      <div class="side-stat"><span>Geräte-ID</span><b id="s-serial">–</b></div>
+      <div class="side-stat"><span>Softwarestand</span><b id="s-ver">–</b></div>
+    </div>
+
+    <div class="foot">
+      Add-On-Unit<br>
+      <span id="s-conn">● Verbindung aktiv</span>
+    </div>
+  </aside>
+
+  <main>
+
+    <div class="banner-msg" id="offline-note" style="margin-bottom:14px"></div>
+    <div class="banner-msg" id="sim-note" style="margin-bottom:14px"></div>
+    <div class="banner-msg" id="hw-note" style="margin-bottom:14px"></div>
+    <div class="banner-msg" id="restart-note" style="margin-bottom:14px"></div>
+
+    <!-- ============ EINFAHRTKONTROLLE ============ -->
+    <section class="view on" id="view-einfahrt">
+      <div class="page-head"><span class="ico">🚦</span><h1>Einfahrtkontrolle</h1></div>
+
+      <div class="card progress-card">
+        <div class="progress-top">
+          <div class="grow">
+            <div class="sect-label">Auslastung Stellplätze</div>
+            <div class="pct" id="e-pct">–</div>
+            <div class="bar" id="e-bar"><i style="width:0%"></i></div>
+          </div>
+          <div class="pills">
+            <div class="pill g"><span class="l">Frei</span><span class="n" id="e-free">–</span></div>
+            <div class="pill o"><span class="l">Belegt</span><span class="n" id="e-occ">–</span></div>
+            <div class="pill"><span class="l">Gesamt</span><span class="n" id="e-cap">–</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="banner free" id="e-banner">
+        <div class="signal">
+          <div class="lamp r" id="e-lamp-r"></div>
+          <div class="lamp g" id="e-lamp-g"></div>
+        </div>
+        <div>
+          <h2 id="e-state">–</h2>
+          <p id="e-state-sub">–</p>
+          <div class="mode-note" id="e-mode-note" style="display:none"></div>
+        </div>
+      </div>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-head">⚙️ Anlagenparameter</div>
+          <div class="card-body">
+            <div class="banner-msg" id="msg-param"></div>
+            <div class="field">
+              <label for="f-cap">Anzahl Stellplätze</label>
+              <input type="number" id="f-cap" min="1" step="1">
+            </div>
+            <div class="field">
+              <label for="f-red">Schwellwert — rot ab weniger als … freien Plätzen</label>
+              <input type="number" id="f-red" min="0" step="1">
+            </div>
+            <div class="field">
+              <label for="f-rel">Freigabeschwelle — wieder grün ab … freien Plätzen</label>
+              <input type="number" id="f-rel" min="0" step="1">
+              <div class="hint">Der Abstand zwischen beiden Werten verhindert, dass die
+                Ampel bei schwankender Belegung im Sekundentakt umspringt. Gleiche Werte
+                = kein Schutz gegen Flackern.</div>
+            </div>
+            <button class="btn btn-o" id="save-param">Parameter speichern</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🚗 Belegung korrigieren</div>
+          <div class="card-body">
+            <div class="banner-msg" id="msg-occ"></div>
+            <div class="field">
+              <label for="f-occ">Tatsächlich parkende Fahrzeuge</label>
+              <div class="inline">
+                <div class="field"><input type="number" id="f-occ" min="0" step="1"></div>
+                <button class="btn btn-o" id="save-occ">Übernehmen</button>
+              </div>
+              <div class="hint">Setzt den Zähler auf den eingegebenen Wert. Die bisher
+                bekannten Kennzeichen werden verworfen und als unbekannter Bestand
+                geführt — fahren diese Fahrzeuge später aus, zählt das korrekt zurück.
+                Die Taster am Gerät arbeiten schonender: Sie korrigieren nur um den
+                Unterschied und behalten die Kennzeichenzuordnung.</div>
+            </div>
+            <div class="btnrow" style="margin-top:12px">
+              <button class="btn btn-ghost btn-sm" data-adjust="-10">−10</button>
+              <button class="btn btn-ghost btn-sm" data-adjust="-1">−1</button>
+              <button class="btn btn-ghost btn-sm" data-adjust="1">+1</button>
+              <button class="btn btn-ghost btn-sm" data-adjust="10">+10</button>
+            </div>
+            <div style="margin-top:18px">
+              <div class="sect-label">Betriebsart</div>
+              <div class="seg" id="modeseg">
+                <button data-mode="auto">Automatik</button>
+                <button data-mode="force_red" class="red">Dauerrot</button>
+                <button data-mode="force_green" class="green">Dauergrün</button>
+              </div>
+              <div class="hint">Dauerbetrieb übersteuert die Belegungsregel — für
+                Wartung und Veranstaltungen.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">📊 Erkennungsqualität</div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>Kennwert</th><th>Wert</th><th>Bedeutung</th></tr></thead>
+          <tbody>
+            <tr><td>Heute eingefahren</td><td class="plate" id="q-in">–</td><td class="muted">Akzeptierte Einfahrten seit Mitternacht</td></tr>
+            <tr><td>Heute ausgefahren</td><td class="plate" id="q-out">–</td><td class="muted">Akzeptierte Ausfahrten seit Mitternacht</td></tr>
+            <tr><td>Per Kennzeichen erfasst</td><td class="plate" id="q-known">–</td><td class="muted">Fahrzeuge mit bekanntem Kennzeichen im Bestand</td></tr>
+            <tr><td>Ohne Kennzeichen</td><td class="plate" id="q-unknown">–</td><td class="muted">Altbestand und verpasste Lesungen</td></tr>
+            <tr><td>Doppellesungen verworfen</td><td class="plate" id="q-dup">–</td><td class="muted">Normal — zeigt, dass die Entprellung greift</td></tr>
+            <tr><td>Ausfahrt ohne Bestand</td><td class="plate" id="q-phantom">–</td><td class="muted">Steigt dieser Wert, verliert die Einfahrtserkennung Fahrzeuge</td></tr>
+            <tr><td>Zeitüberschreitung entfernt</td><td class="plate" id="q-exp">–</td><td class="muted">Fahrzeuge, deren Ausfahrt nie erkannt wurde</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <!-- ============ TORSTEUERUNG ============ -->
+    <section class="view" id="view-tor">
+      <div class="page-head"><span class="ico">🚧</span><h1>Torsteuerung</h1></div>
+
+      <div class="card progress-card">
+        <div class="progress-top">
+          <div class="grow">
+            <div class="sect-label">Zutrittsberechtigungen</div>
+            <div class="pct" id="t-count">–</div>
+            <div class="hint" style="margin-top:6px">Eingetragene Kennzeichen öffnen das
+              Tor automatisch über Relaiskanal 2 (BCM 20).</div>
+          </div>
+          <div class="pills">
+            <div class="pill g"><span class="l">Aktiv</span><span class="n" id="t-active">–</span></div>
+            <div class="pill"><span class="l">Gesperrt</span><span class="n" id="t-inactive">–</span></div>
+            <div class="pill o"><span class="l">Öffnungen</span><span class="n" id="t-opens">–</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-head">🔓 Handbedienung</div>
+          <div class="card-body">
+            <div class="banner-msg" id="msg-gate"></div>
+            <p class="muted" style="margin-top:0;font-size:13px">
+              Löst einen Impuls auf dem Torrelais aus, unabhängig von der Whitelist.</p>
+            <button class="btn btn-g btn-big" id="btn-open" style="width:100%">🔓 Tor jetzt öffnen</button>
+            <div class="side-stat" style="margin-top:16px"><span>Letzte Aktion</span><b id="t-last">–</b></div>
+            <div class="side-stat"><span>Abgewiesene Fahrzeuge</span><b id="t-rejects">–</b></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">⚙️ Torparameter</div>
+          <div class="card-body">
+            <div class="field">
+              <label>Torsteuerung</label>
+              <div class="seg" id="gate-onoff">
+                <button data-enabled="true">Eingeschaltet</button>
+                <button data-enabled="false">Ausgeschaltet</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="f-pulse">Impulsdauer (Sekunden)</label>
+              <input type="number" id="f-pulse" min="0.1" max="10" step="0.1">
+              <div class="hint">Torantriebe erwarten meist einen kurzen Impuls wie von
+                einem Taster, keinen dauerhaft geschlossenen Kontakt.</div>
+            </div>
+            <div class="field">
+              <label for="f-cool">Sperrzeit je Kennzeichen (Sekunden)</label>
+              <input type="number" id="f-cool" min="0" step="1">
+              <div class="hint">Verhindert einen zweiten Impuls, wenn die Kamera dasselbe
+                Fahrzeug während einer Durchfahrt mehrfach liest.</div>
+            </div>
+            <div class="field">
+              <label>Öffnen bei</label>
+              <div class="seg" id="gate-dir">
+                <button data-dir="in">Einfahrt</button>
+                <button data-dir="out">Ausfahrt</button>
+                <button data-dir="both">Beidem</button>
+              </div>
+            </div>
+            <button class="btn btn-o" id="save-gate" style="margin-top:4px">Torparameter speichern</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-head">➕ Kennzeichen aufnehmen</div>
+        <div class="card-body">
+          <div class="banner-msg" id="msg-wl"></div>
+          <div class="cards" style="margin:0;gap:12px">
+            <div class="field"><label for="w-plate">Kennzeichen</label>
+              <input type="text" id="w-plate" placeholder="MZ-AB 123" autocomplete="off">
+              <div class="hint">Schreibweise egal — Bindestriche und Leerzeichen werden
+                beim Vergleich ignoriert.</div></div>
+            <div class="field"><label for="w-label">Bezeichnung</label>
+              <input type="text" id="w-label" placeholder="z. B. Hausmeister" autocomplete="off"></div>
+            <div class="field"><label for="w-from">Gültig ab (optional)</label>
+              <input type="date" id="w-from"></div>
+            <div class="field"><label for="w-until">Gültig bis (optional)</label>
+              <input type="date" id="w-until"></div>
+          </div>
+          <div class="field" style="margin-top:12px"><label for="w-note">Notiz</label>
+            <input type="text" id="w-note" placeholder="optional" autocomplete="off"></div>
+          <button class="btn btn-o" id="add-wl" style="margin-top:12px">In Whitelist aufnehmen</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-head">🔑 Whitelist</div>
+        <div class="card-body" style="padding-bottom:0">
+          <input type="text" id="wl-search" placeholder="Kennzeichen oder Bezeichnung suchen…" autocomplete="off">
+        </div>
+        <div class="tbl-wrap"><table>
+          <thead><tr>
+            <th>Kennzeichen</th><th>Bezeichnung</th><th>Gültigkeit</th>
+            <th>Nutzungen</th><th>Status</th><th>Aktion</th>
+          </tr></thead>
+          <tbody id="wl-body"><tr><td colspan="6" class="empty">Noch keine Einträge</td></tr></tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">📖 Torprotokoll</div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>Zeitpunkt</th><th>Kennzeichen</th><th>Bezeichnung</th><th>Ergebnis</th><th>Grund</th></tr></thead>
+          <tbody id="gate-body"><tr><td colspan="5" class="empty">Noch keine Vorgänge</td></tr></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <!-- ============ EREIGNISSE ============ -->
+    <section class="view" id="view-ereignisse">
+      <div class="page-head"><span class="ico">📋</span><h1>Ereignisprotokoll</h1></div>
+      <div class="card">
+        <div class="card-head">🎥 Kennzeichenerkennungen</div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>Zeitpunkt</th><th>Richtung</th><th>Kennzeichen</th>
+            <th>Kamera</th><th>Sicherheit</th><th>Bewertung</th><th>Belegung</th></tr></thead>
+          <tbody id="ev-body"><tr><td colspan="7" class="empty">Noch nichts empfangen</td></tr></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <!-- ============ KAMERAS ============ -->
+    <section class="view" id="view-kameras">
+      <div class="page-head"><span class="ico">🎥</span><h1>Kameraverwaltung</h1></div>
+
+      <div class="banner-msg" id="cam-warn"></div>
+
+      <div class="card progress-card">
+        <div class="progress-top">
+          <div class="grow">
+            <div class="sect-label">Angebundene Kameras</div>
+            <div class="pct" id="cam-count">–</div>
+            <div class="hint" style="margin-top:6px">Eine Kamera wird über ihre
+              MAC-Adresse erkannt und meldet sich beim ersten Ereignis von selbst.
+              Anzugeben ist nur, was ein <b>auf die Kamera zufahrendes</b> Fahrzeug
+              bedeutet — die Gegenrichtung ergibt sich daraus.</div>
+          </div>
+          <div class="pills">
+            <div class="pill g"><span class="l">Zugeordnet</span><span class="n" id="cam-ok">–</span></div>
+            <div class="pill o"><span class="l">Offen</span><span class="n" id="cam-open">–</span></div>
+            <div class="pill"><span class="l">Verworfen</span><span class="n" id="cam-lost">–</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-head">🎥 Kameras</div>
+        <div class="tbl-wrap"><table>
+          <thead><tr>
+            <th>MAC-Adresse</th><th>Bezeichnung</th><th>Fahrzeug fährt auf Kamera zu =</th>
+            <th>Ereignisse</th><th>Zuletzt gesehen</th><th>Aktion</th>
+          </tr></thead>
+          <tbody id="cam-body"><tr><td colspan="6" class="empty">Noch keine Kamera hat gesendet</td></tr></tbody>
+        </table></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">➕ Kamera von Hand eintragen</div>
+        <div class="card-body">
+          <div class="banner-msg" id="msg-cam"></div>
+          <div class="cards" style="margin:0;gap:12px">
+            <div class="field"><label for="cm-mac">MAC-Adresse</label>
+              <input type="text" id="cm-mac" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off">
+              <div class="hint">Schreibweise egal — Doppelpunkte, Bindestriche
+                oder gar nichts.</div></div>
+            <div class="field"><label for="cm-name">Bezeichnung</label>
+              <input type="text" id="cm-name" placeholder="z. B. Einfahrt Nord" autocomplete="off"></div>
+            <div class="field"><label>Ein Fahrzeug, das auf die Kamera zufährt …</label>
+              <div class="seg" id="cm-dir">
+                <button data-d="in">… fährt ein</button>
+                <button data-d="out">… fährt aus</button>
+              </div>
+              <div class="hint">Die Kamera meldet nur, ob sich ein Fahrzeug
+                nähert oder entfernt — nicht, ob es ein- oder ausfährt. Das
+                hängt an der Montage: Eine Kamera an der Ausfahrt sieht
+                einfahrende Fahrzeuge von hinten.</div></div>
+          </div>
+          <button class="btn btn-o" id="cam-add" style="margin-top:12px">Kamera anlegen</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ EINSTELLUNGEN ============ -->
+    <section class="view" id="view-einstellungen">
+      <div class="page-head"><span class="ico">⚙️</span><h1>Einstellungen</h1></div>
+      <div class="banner-msg" id="msg-set"></div>
+
+      <div class="cards">
+        <div class="card">
+          <div class="card-head">🏢 Anlage</div>
+          <div class="card-body">
+            <div class="field"><label for="c-serial">Gerätekennung</label>
+              <input type="text" id="c-serial" readonly style="background:#f7f9fa">
+              <div class="hint">Wird beim ersten Start einmalig erzeugt und
+                identifiziert dieses Gerät in der Anlagenliste.</div></div>
+            <div class="field"><label for="c-name">Anlagenname</label>
+              <input type="text" id="c-name" placeholder="z. B. Parkhaus Mitte"></div>
+            <div class="field"><label for="c-loc">Standort</label>
+              <input type="text" id="c-loc" placeholder="Straße, PLZ Ort"></div>
+            <button class="btn btn-o" data-save="site">Speichern</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🧩 Funktionsmodule</div>
+          <div class="card-body">
+            <div class="field">
+              <label>Einfahrtkontrolle — Zählung und Ampel</label>
+              <div class="seg" id="m-entry">
+                <button data-m="1">Aktiv</button><button data-m="0">Aus</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Torsteuerung — Whitelist und Torrelais</label>
+              <div class="seg" id="m-gate">
+                <button data-m="1">Aktiv</button><button data-m="0">Aus</button>
+              </div>
+              <div class="hint">Abgeschaltete Module verschwinden aus der
+                Navigation und geben ihr Relais frei. Eine reine Toranlage
+                braucht keine Belegungszählung.</div>
+            </div>
+            <button class="btn btn-o" data-save="modules">Module übernehmen</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🎥 Kameraanbindung</div>
+          <div class="card-body">
+            <div class="inline">
+              <div class="field"><label for="c-mhost">MQTT-Broker</label>
+                <input type="text" id="c-mhost" placeholder="127.0.0.1"></div>
+              <div class="field" style="max-width:100px"><label for="c-mport">Port</label>
+                <input type="number" id="c-mport"></div>
+            </div>
+            <div class="field" style="margin-top:13px"><label for="c-mtopic">Topic</label>
+              <input type="text" id="c-mtopic" placeholder="anpr/#"></div>
+            <div class="field"><label for="c-pplate">Pfad zum Kennzeichen</label>
+              <input type="text" id="c-pplate" placeholder="results.0.plate"></div>
+            <div class="field"><label for="c-pdir">Pfad zur Fahrtrichtung</label>
+              <input type="text" id="c-pdir" placeholder="results.0.direction">
+              <div class="hint">Beim ersten Lauf ein Fahrzeug durchfahren lassen und
+                in <code>data/raw_events.jsonl</code> nachsehen, wie die Kamera das
+                Ereignis tatsächlich aufbaut.</div></div>
+            <button class="btn btn-o" data-save="mqtt">Speichern</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🔌 Relaisbelegung</div>
+          <div class="card-body">
+            <div class="field"><label for="c-r1">Ampelsignal (BCM-Pin)</label>
+              <input type="number" id="c-r1"></div>
+            <div class="field"><label for="c-r2">Torsteuerung (BCM-Pin)</label>
+              <input type="number" id="c-r2"></div>
+            <div class="field"><label for="c-r3">Reserve / „VOLL" (BCM-Pin)</label>
+              <input type="number" id="c-r3">
+              <div class="hint">Kanal 1 ist als Umschalter verdrahtet: stromlos = Rot
+                über den Öffner. Damit steht die Ampel auch bei totem Gerät auf Rot.</div></div>
+            <button class="btn btn-o" data-save="hardware">Speichern</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🔧 Inbetriebnahme</div>
+          <div class="card-body">
+            <p class="muted" style="margin-top:0;font-size:13px">Schaltet das jeweilige
+              Relais eine Sekunde lang, um die Verdrahtung zu prüfen — ohne dass ein
+              Fahrzeug durchfahren muss.</p>
+            <div class="btnrow">
+              <button class="btn btn-ghost" data-relay="relay_signal">Ampel testen</button>
+              <button class="btn btn-ghost" data-relay="relay_gate">Tor testen</button>
+              <button class="btn btn-ghost" data-relay="relay_spare">Reserve testen</button>
+            </div>
+
+            <div class="sect-label" style="margin:18px 0 8px">Taster am Gerät</div>
+            <p class="hint" style="margin:0 0 10px">Löst dieselben Ereignisse aus wie
+              die echten Taster. <b>+</b> und <b>−</b> korrigieren den Fahrzeugbestand
+              direkt; beide zusammen öffnen das Menü für die Stellplatzanzahl.</p>
+            <div class="btnrow">
+              <button class="btn btn-ghost" data-btn="both" data-ev="hold">+ &amp; − 2 s halten</button>
+              <button class="btn btn-ghost" data-btn="a" data-ev="press">+</button>
+              <button class="btn btn-ghost" data-btn="b" data-ev="press">−</button>
+            </div>
+            <div class="side-stat" style="margin-top:12px"><span>Menü</span><b id="d-setup">–</b></div>
+            <div class="side-stat" style="margin-top:16px"><span>Displayadresse</span><b id="d-lcd">–</b></div>
+            <div class="side-stat"><span>Hardwaretreiber</span><b id="d-drv">–</b></div>
+            <div class="side-stat"><span>Ereignisquelle</span><b id="d-src">–</b></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🗑️ Daten zurücksetzen</div>
+          <div class="card-body">
+            <div class="banner-msg" id="msg-reset"></div>
+            <p class="muted" style="margin-top:0;font-size:13px">
+              Vor der Inbetriebnahme beim Kunden: Testdaten entfernen. Die
+              Gerätekennung bleibt in jedem Fall erhalten.</p>
+
+            <div class="field">
+              <label>Protokolle leeren</label>
+              <button class="btn btn-ghost" data-reset="events">Ereignis- und Torprotokoll</button>
+              <div class="hint">Löscht alle erfassten Kennzeichen. Whitelist,
+                Kameras und der aktuelle Zählerstand bleiben.</div>
+            </div>
+
+            <div class="field">
+              <label>Protokolle und Statistik</label>
+              <button class="btn btn-ghost" data-reset="counters">Zusätzlich Tageszähler</button>
+              <div class="hint">Wie oben, plus die Ein-/Ausfahrtszahlen je Tag.</div>
+            </div>
+
+            <div class="field">
+              <label>Zählerstand zurücksetzen</label>
+              <button class="btn btn-ghost" data-reset="state">Zusätzlich Belegung auf 0</button>
+              <div class="hint">Setzt zusätzlich Belegung und Betriebsart zurück.
+                Sinnvoll direkt vor der Übergabe, bevor der Bestand neu
+                eingezählt wird.</div>
+            </div>
+
+            <div class="field" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+              <label style="color:var(--red)">Werkszustand</label>
+              <button class="btn btn-r" data-reset="factory">Alles löschen</button>
+              <div class="hint">Löscht zusätzlich <b>Whitelist, Kameraliste und
+                alle Einstellungen</b>. Nur die Gerätekennung bleibt. Der
+                Kameraempfang muss danach neu eingerichtet werden.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">📦 Konfiguration übertragen</div>
+          <div class="card-body">
+            <p class="muted" style="margin-top:0;font-size:13px">Einstellungen und
+              Whitelist als Datei sichern und auf eine weitere Anlage übertragen.
+              Gerätekennung und Passwörter bleiben außen vor.</p>
+            <div class="btnrow">
+              <button class="btn btn-ghost" id="btn-export">⬇ Exportieren</button>
+              <button class="btn btn-ghost" id="btn-import">⬆ Importieren</button>
+              <input type="file" id="file-import" accept="application/json" hidden>
+            </div>
+            <div class="field" style="margin-top:16px">
+              <label for="c-ret">Aufbewahrung der Kennzeichen (Tage)</label>
+              <input type="number" id="c-ret" min="0">
+              <div class="hint">Danach werden Kennzeichen im Protokoll geleert, die
+                Zählerstände bleiben erhalten. 0 = keine automatische Löschung.</div>
+            </div>
+            <button class="btn btn-o" data-save="storage">Speichern</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const REASONS={entered:"Einfahrt",left:"Ausfahrt",left_unknown:"Ausfahrt (nicht erfasst)",
+  duplicate:"Doppellesung verworfen",already_inside:"Stand bereits drin",
+  phantom_exit:"Ausfahrt ohne Bestand",expired:"Zeitüberschreitung",manual:"Von Hand gesetzt"};
+let editing=false, whitelist=[], demo=false;
+
+$$("input").forEach(el=>{el.addEventListener("focus",()=>editing=true);
+                         el.addEventListener("blur",()=>editing=false)});
+
+$$(".nav button").forEach(b=>b.onclick=()=>{
+  $$(".nav button").forEach(x=>x.classList.remove("on")); b.classList.add("on");
+  $$(".view").forEach(v=>v.classList.remove("on"));
+  $("#view-"+b.dataset.view).classList.add("on");
+});
+
+async function api(path,opts){
+  const r=await fetch(path,opts);
+  const txt=await r.text();
+  let data={}; try{data=JSON.parse(txt)}catch(e){}
+  if(!r.ok) throw new Error(data.error||r.statusText);
+  return data;
+}
+function post(path,body){return api(path,{method:"POST",
+  headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})}
+
+function flash(id,text,ok=true){
+  const el=$(id); el.textContent=text; el.className="banner-msg "+(ok?"ok":"err");
+  setTimeout(()=>{el.className="banner-msg"},4000);
+}
+const fmtTime=iso=>new Date(iso).toLocaleString("de-DE",
+  {day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+const fmtDate=iso=>iso?new Date(iso).toLocaleDateString("de-DE"):null;
+function up(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
+  return d?`${d} T ${h} h`:h?`${h} h ${m} min`:`${m} min`}
+
+function paint(s){
+  const pct=s.capacity?Math.round(s.occupancy/s.capacity*100):0;
+  $("#e-pct").textContent=pct+"%";
+  const bar=$("#e-bar"); bar.className="bar"+(s.free===0?" full":pct>=85?" warn":"");
+  bar.firstElementChild.style.width=Math.min(pct,100)+"%";
+  $("#e-free").textContent=s.free; $("#e-occ").textContent=s.occupancy;
+  $("#e-cap").textContent=s.capacity;
+
+  const red=s.signal==="rot";
+  $("#e-banner").className="banner "+(red?"shut":"free");
+  $("#e-lamp-r").className="lamp r"+(red?" on":"");
+  $("#e-lamp-g").className="lamp g"+(red?"":" on");
+  $("#e-state").textContent=red?"Einfahrt geschlossen":"Einfahrt frei";
+  $("#e-state-sub").textContent=(red?"Keine Zufahrt":"Zufahrt freigegeben")+
+    ` — ${s.free} von ${s.capacity} Plätzen frei`;
+  const note=$("#e-mode-note");
+  if(s.mode!=="auto"){note.style.display="block";
+    note.textContent="⚠ Handbetrieb: "+(s.mode==="force_red"?"Dauerrot":"Dauergrün")+
+      " übersteuert die Belegungsregel";}
+  else note.style.display="none";
+
+  if(!editing){
+    $("#f-cap").value=s.capacity; $("#f-occ").value=s.occupancy;
+    $("#f-red").value=s.thresholds.red_below_free;
+    $("#f-rel").value=s.thresholds.release_at_free;
+    $("#f-pulse").value=s.gate.pulse_seconds;
+    $("#f-cool").value=s.gate.cooldown_seconds;
+    $$("#gate-onoff button").forEach(b=>
+      b.classList.toggle("on",(b.dataset.enabled==="true")===s.gate.enabled));
+    $$("#gate-dir button").forEach(b=>b.classList.toggle("on",b.dataset.dir===s.gate.open_on));
+  }
+  $$("#modeseg button").forEach(b=>b.classList.toggle("on",b.dataset.mode===s.mode));
+
+  $("#q-in").textContent=s.today.entered; $("#q-out").textContent=s.today.left;
+  $("#q-known").textContent=s.known; $("#q-unknown").textContent=s.unknown;
+  $("#q-dup").textContent=s.stats.duplicates;
+  $("#q-phantom").textContent=s.stats.phantom_exits;
+  $("#q-exp").textContent=s.stats.expired;
+
+  $("#t-opens").textContent=s.gate.opens; $("#t-rejects").textContent=s.gate.rejects;
+  $("#t-last").textContent=s.gate.last
+    ? (s.gate.last.opened?"Geöffnet":"Abgewiesen")+
+      (s.gate.last.plate?" · "+s.gate.last.plate:"")+" ("+s.gate.last.reason+")"
+    : "–";
+
+  const online=s.source.connected!==false;
+  $("#s-link").textContent=online?"verbunden":"getrennt";
+  $("#s-link").style.color=online?"var(--green)":"var(--red)";
+  $("#s-signal").textContent=red?"Rot":"Grün";
+  $("#s-signal").style.color=red?"var(--red)":"var(--green)";
+  $("#s-gate").textContent=s.gate.enabled?"aktiv":"aus";
+  $("#s-temp").textContent=s.cpu_temp!=null?s.cpu_temp.toFixed(1)+" °C":"–";
+  $("#s-up").textContent=up(s.uptime_seconds);
+  const mods=s.modules||{entry_control:true,gate_control:true};
+  navFor("einfahrt",mods.entry_control); navFor("tor",mods.gate_control);
+  const cs=s.cameras||{total:0,assigned:0,unassigned:0,unassigned_events:0};
+  $("#s-cams").textContent=cs.assigned+" / "+cs.total;
+  $("#s-cams").style.color=cs.unassigned?"var(--amber)":"";
+  $("#cam-count").textContent=cs.total+(cs.total===1?" Kamera":" Kameras");
+  $("#cam-ok").textContent=cs.assigned;
+  $("#cam-open").textContent=cs.unassigned;
+  $("#cam-lost").textContent=cs.unassigned_events;
+  const cw=$("#cam-warn");
+  if(cs.unassigned){cw.className="banner-msg err";
+    cw.innerHTML="⚠ <b>"+cs.unassigned+" Kamera"+(cs.unassigned>1?"s":"")+
+      " ohne Richtung.</b> Deren Meldungen werden verworfen — ohne bekannte "+
+      "Richtung wäre jede Zählung geraten. Unten zuordnen.";}
+  else cw.className="banner-msg";
+  $("#s-serial").textContent=(s.device&&s.device.serial)||"–";
+  $("#s-ver").textContent=s.version?s.version+" · "+s.build:"–";
+  const ds=$("#d-setup");
+  if(ds) ds.textContent=s.setup_mode
+    ? "Stellplätze: "+s.setup_capacity
+    : "geschlossen";
+  const sn=$("#sim-note");
+  if(s.simulated){sn.className="banner-msg err";
+    sn.innerHTML="⚠ <b>Simulator aktiv — alle Fahrzeuge sind erfunden.</b> "+
+      "Zählerstand, Ampel und Tor reagieren auf Phantasiedaten. Für den Betrieb "+
+      "in <code>/opt/addonunit/config.yaml</code> <code>source.type: http</code> setzen.";}
+  else sn.className="banner-msg";
+  const hwn=$("#hw-note");
+  if(s.hardware_fallback){hwn.className="banner-msg err";
+    hwn.innerHTML="⚠ <b>Gerät läuft im Mock-Modus — Display und Relais sind ohne Funktion.</b>"+
+      "<br>Grund: "+s.hardware_fallback+
+      "<br>Meist fehlt der Pin-Treiber: <code>sudo /opt/addonunit/.venv/bin/pip install lgpio</code>"+
+      " und <code>sudo systemctl restart addonunit</code>";}
+  else hwn.className="banner-msg";
+  const rr=s.restart_required||[];
+  const rnote=$("#restart-note");
+  if(rr.length){rnote.className="banner-msg err";
+    rnote.innerHTML="⚠ Diese Änderungen greifen erst nach einem Neustart des Dienstes: <b>"+
+      rr.join(", ")+"</b> — <code>sudo systemctl restart addonunit</code>";}
+  else rnote.className="banner-msg";
+  $("#s-conn").textContent=demo?"● Demodaten (kein Backend)":"● Verbindung aktiv";
+  $("#s-conn").style.color=demo?"var(--amber)":"var(--green)";
+}
+
+function paintWhitelist(){
+  const q=$("#wl-search").value.trim().toUpperCase();
+  const key=q.replace(/[^A-Z0-9]/g,"");
+  const rows=whitelist.filter(e=>!q||(key&&e.plate.includes(key))||
+                                 (e.label||"").toUpperCase().includes(q));
+  $("#t-count").textContent=whitelist.length+(whitelist.length===1?" Eintrag":" Einträge");
+  $("#t-active").textContent=whitelist.filter(e=>e.active).length;
+  $("#t-inactive").textContent=whitelist.filter(e=>!e.active).length;
+
+  const tb=$("#wl-body");
+  if(!rows.length){tb.innerHTML=`<tr><td colspan="6" class="empty">${
+    whitelist.length?"Kein Treffer":"Noch keine Einträge"}</td></tr>`;return}
+  tb.innerHTML=rows.map(e=>{
+    const from=fmtDate(e.valid_from), until=fmtDate(e.valid_until);
+    const span=from&&until?`${from} – ${until}`:from?`ab ${from}`:until?`bis ${until}`:
+      '<span class="muted">unbefristet</span>';
+    const expired=e.valid_until&&new Date(e.valid_until)<new Date();
+    const status=!e.active?'<span class="tag n">Gesperrt</span>'
+      :expired?'<span class="tag a">Abgelaufen</span>'
+      :'<span class="tag og">Aktiv</span>';
+    return `<tr>
+      <td class="plate">${e.plate}</td>
+      <td>${e.label||'<span class="muted">–</span>'}${
+        e.note?`<br><span class="muted" style="font-size:12px">${e.note}</span>`:""}</td>
+      <td class="nowrap">${span}</td>
+      <td class="nowrap">${e.use_count}${
+        e.last_used?`<br><span class="muted" style="font-size:11.5px">${fmtDate(e.last_used)}</span>`:""}</td>
+      <td>${status}</td>
+      <td class="nowrap">
+        <button class="btn btn-ghost btn-sm" data-toggle="${e.id}" data-active="${e.active?0:1}">${e.active?"Sperren":"Freigeben"}</button>
+        <button class="btn btn-r btn-sm" data-del="${e.id}">Löschen</button>
+      </td></tr>`;
+  }).join("");
+
+  $$("[data-toggle]").forEach(b=>b.onclick=async()=>{
+    try{await api("/api/whitelist/"+b.dataset.toggle,{method:"PATCH",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({active:b.dataset.active==="1"})});loadWhitelist()}
+    catch(e){flash("#msg-wl",e.message,false)}
+  });
+  $$("[data-del]").forEach(b=>b.onclick=async()=>{
+    const row=whitelist.find(x=>x.id==b.dataset.del);
+    if(!confirm(`Eintrag ${row.plate} wirklich löschen?`))return;
+    try{await api("/api/whitelist/"+b.dataset.del,{method:"DELETE"});loadWhitelist()}
+    catch(e){flash("#msg-wl",e.message,false)}
+  });
+}
+async function loadWhitelist(){
+  if(demo)return paintWhitelist();
+  try{whitelist=await api("/api/whitelist");paintWhitelist()}catch(e){}
+}
+
+let cameras=[];
+function macPretty(m){return (m.match(/.{1,2}/g)||[]).join(":")}
+function paintCameras(){
+  const tb=$("#cam-body");
+  if(!cameras.length){
+    tb.innerHTML='<tr><td colspan="6" class="empty">Noch keine Kamera hat gesendet</td></tr>';
+    return;
+  }
+  tb.innerHTML=cameras.map(c=>{
+    const dir=c.direction==="in"
+      ? '<span class="tag g">Einfahrt</span>'
+      : c.direction==="out"
+        ? '<span class="tag b">Ausfahrt</span>'
+        : '<span class="tag a">nicht zugeordnet</span>';
+    const seen=c.last_seen
+      ? new Date(c.last_seen).toLocaleString("de-DE",
+          {day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})
+      : '<span class="muted">nie</span>';
+    return `<tr${c.active?"":' style="opacity:.5"'}>
+      <td class="plate">${macPretty(c.mac)}</td>
+      <td>${c.name||'<span class="muted">ohne Bezeichnung</span>'}${
+        c.last_plate?`<br><span class="muted" style="font-size:12px">zuletzt: ${c.last_plate}</span>`:""}</td>
+      <td>${dir}</td>
+      <td class="nowrap">${c.event_count}</td>
+      <td class="nowrap">${seen}</td>
+      <td class="nowrap">
+        <button class="btn btn-ghost btn-sm" data-cdir="${c.id}" data-v="in">= Einfahrt</button>
+        <button class="btn btn-ghost btn-sm" data-cdir="${c.id}" data-v="out">= Ausfahrt</button>
+        <button class="btn btn-r btn-sm" data-cdel="${c.id}">Löschen</button>
+      </td></tr>`;
+  }).join("");
+
+  $$("[data-cdir]").forEach(b=>b.onclick=async()=>{
+    try{await api("/api/cameras/"+b.dataset.cdir,{method:"PATCH",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({direction:b.dataset.v})});
+      loadCameras(); refresh();}
+    catch(e){flash("#msg-cam",e.message,false)}
+  });
+  $$("[data-cdel]").forEach(b=>b.onclick=async()=>{
+    const c=cameras.find(x=>x.id==b.dataset.cdel);
+    if(!confirm(`Kamera ${macPretty(c.mac)} wirklich löschen? Sie legt sich beim `+
+                `nächsten Ereignis erneut an.`))return;
+    try{await api("/api/cameras/"+b.dataset.cdel,{method:"DELETE"});
+        loadCameras(); refresh();}
+    catch(e){flash("#msg-cam",e.message,false)}
+  });
+}
+async function loadCameras(){
+  if(demo){cameras=DEMO_CAMS;return paintCameras()}
+  try{cameras=await api("/api/cameras");paintCameras()}catch(e){}
+}
+$$("#cm-dir button").forEach(b=>b.onclick=()=>{
+  editing=true;
+  [...b.parentElement.children].forEach(x=>x.classList.remove("on"));b.classList.add("on");
+});
+$("#cam-add").onclick=async()=>{
+  const dir=$("#cm-dir button.on");
+  try{
+    await post("/api/cameras",{mac:$("#cm-mac").value,name:$("#cm-name").value,
+      direction:dir?dir.dataset.d:null});
+    $("#cm-mac").value=""; $("#cm-name").value=""; editing=false;
+    flash("#msg-cam","Kamera angelegt."); loadCameras(); refresh();
+  }catch(e){flash("#msg-cam",e.message,false)}
+};
+
+function paintGateLog(rows){
+  const tb=$("#gate-body");
+  if(!rows.length){tb.innerHTML='<tr><td colspan="5" class="empty">Noch keine Vorgänge</td></tr>';return}
+  tb.innerHTML=rows.map(g=>`<tr>
+    <td class="nowrap">${fmtTime(g.ts)}</td>
+    <td class="plate">${g.plate||'<span class="muted">manuell</span>'}</td>
+    <td>${g.label||'<span class="muted">–</span>'}</td>
+    <td>${g.opened?'<span class="tag g">Geöffnet</span>':'<span class="tag orj">Abgewiesen</span>'}</td>
+    <td class="muted">${g.reason}</td></tr>`).join("");
+}
+
+function paintEvents(rows){
+  const tb=$("#ev-body");
+  if(!rows.length){tb.innerHTML='<tr><td colspan="7" class="empty">Noch nichts empfangen</td></tr>';return}
+  tb.innerHTML=rows.map(e=>`<tr${e.accepted?"":' style="opacity:.55"'}>
+    <td class="nowrap">${fmtTime(e.ts)}</td>
+    <td>${e.direction==="in"?'<span class="tag g">Einfahrt</span>':'<span class="tag b">Ausfahrt</span>'}</td>
+    <td class="plate">${e.plate||'<span class="muted">anonymisiert</span>'}</td>
+    <td class="muted">${e.camera||"–"}</td>
+    <td>${e.confidence!=null?Math.round(e.confidence*100)+" %":"–"}</td>
+    <td>${REASONS[e.reason]||e.reason}</td>
+    <td class="plate">${e.occupancy}</td></tr>`).join("");
+}
+
+$("#save-param").onclick=async()=>{
+  try{
+    await post("/api/capacity",{value:+$("#f-cap").value});
+    await post("/api/thresholds",{red_below_free:+$("#f-red").value,
+                                  release_at_free:+$("#f-rel").value});
+    flash("#msg-param","Parameter gespeichert.");refresh();
+  }catch(e){flash("#msg-param",e.message,false)}
+};
+$("#save-occ").onclick=async()=>{
+  try{await post("/api/occupancy",{value:+$("#f-occ").value});
+      flash("#msg-occ","Belegung übernommen.");refresh()}
+  catch(e){flash("#msg-occ",e.message,false)}
+};
+$$("[data-adjust]").forEach(b=>b.onclick=async()=>{
+  const v=Math.max(0,(+$("#f-occ").value||0)+ +b.dataset.adjust);
+  try{await post("/api/occupancy",{value:v});refresh()}catch(e){}
+});
+$$("#modeseg button").forEach(b=>b.onclick=async()=>{
+  try{await post("/api/mode",{value:b.dataset.mode});refresh()}catch(e){}
+});
+$("#btn-open").onclick=async()=>{
+  const btn=$("#btn-open");btn.disabled=true;
+  try{const r=await post("/api/gate/open",{});
+      flash("#msg-gate",r.opened?"Torimpuls ausgelöst.":"Nicht möglich: "+r.reason,r.opened);
+      loadGate()}
+  catch(e){flash("#msg-gate",e.message,false)}
+  setTimeout(()=>{btn.disabled=false},2000);
+};
+$("#save-gate").onclick=async()=>{
+  const en=$("#gate-onoff button.on"), dir=$("#gate-dir button.on");
+  try{await post("/api/gate/settings",{
+        enabled:en?en.dataset.enabled==="true":true,
+        pulse_seconds:+$("#f-pulse").value,
+        cooldown_seconds:+$("#f-cool").value,
+        open_on:dir?dir.dataset.dir:"both"});
+      flash("#msg-gate","Torparameter gespeichert.");refresh()}
+  catch(e){flash("#msg-gate",e.message,false)}
+};
+$$("#gate-onoff button,#gate-dir button").forEach(b=>b.onclick=()=>{
+  editing=true;
+  [...b.parentElement.children].forEach(x=>x.classList.remove("on"));b.classList.add("on");
+});
+$("#add-wl").onclick=async()=>{
+  const plate=$("#w-plate").value.trim();
+  if(!plate)return flash("#msg-wl","Bitte ein Kennzeichen eingeben.",false);
+  try{
+    await post("/api/whitelist",{plate,label:$("#w-label").value,note:$("#w-note").value,
+      valid_from:$("#w-from").value,valid_until:$("#w-until").value,active:true});
+    ["#w-plate","#w-label","#w-note","#w-from","#w-until"].forEach(s=>{$(s).value=""});
+    flash("#msg-wl","Kennzeichen aufgenommen.");loadWhitelist();
+  }catch(e){flash("#msg-wl",e.message,false)}
+};
+$("#wl-search").oninput=paintWhitelist;
+
+function navFor(view,on){
+  const b=document.querySelector(`.nav button[data-view="${view}"]`);
+  if(!b)return;
+  b.style.display=on?"":"none";
+  // Ausgeblendete Ansicht nicht offen stehen lassen
+  if(!on&&b.classList.contains("on")){
+    b.classList.remove("on");
+    const alt=[...$$(".nav button")].find(x=>x.style.display!=="none");
+    if(alt){alt.classList.add("on");
+      $$(".view").forEach(v=>v.classList.remove("on"));
+      $("#view-"+alt.dataset.view).classList.add("on");}
+  }
+}
+
+/* ---------- Einstellungen ---------- */
+let settings={};
+function seg(id,val){$$(`#${id} button`).forEach(b=>
+  b.classList.toggle("on",(b.dataset.m==="1")===!!val))}
+function segVal(id){const b=$(`#${id} button.on`);return b?b.dataset.m==="1":true}
+
+async function loadSettings(){
+  if(demo)return;
+  try{
+    settings=await api("/api/settings");
+    if(editing)return;
+    $("#c-serial").value=settings.device.serial||"";
+    $("#c-name").value=settings.site.name||"";
+    $("#c-loc").value=settings.device.location||"";
+    seg("m-entry",settings.modules.entry_control);
+    seg("m-gate",settings.modules.gate_control);
+    $("#c-mhost").value=settings.mqtt.host||"";
+    $("#c-mport").value=settings.mqtt.port||1883;
+    $("#c-mtopic").value=settings.mqtt.topic||"";
+    $("#c-pplate").value=settings.mqtt.plate_path||"";
+    $("#c-pdir").value=settings.mqtt.direction_path||"";
+    $("#c-r1").value=settings.hardware.relay_signal;
+    $("#c-r2").value=settings.hardware.relay_gate;
+    $("#c-r3").value=settings.hardware.relay_spare;
+    $("#c-ret").value=settings.storage.retention_days;
+    const a=settings.hardware.lcd_address;
+    $("#d-lcd").textContent=a==null?"0x27 (Vorgabe)":
+      (typeof a==="number"?"0x"+a.toString(16):a);
+    $("#d-drv").textContent=settings.hardware.driver==="pi"?"Raspberry Pi":"Mock";
+    $("#d-src").textContent=settings.source.type;
+  }catch(e){}
+}
+
+const PATCHES={
+  site:()=>({site:{name:$("#c-name").value},device:{location:$("#c-loc").value}}),
+  modules:()=>({modules:{entry_control:segVal("m-entry"),gate_control:segVal("m-gate")}}),
+  mqtt:()=>({mqtt:{host:$("#c-mhost").value,port:+$("#c-mport").value,
+    topic:$("#c-mtopic").value,plate_path:$("#c-pplate").value,
+    direction_path:$("#c-pdir").value}}),
+  hardware:()=>({hardware:{relay_signal:+$("#c-r1").value,
+    relay_gate:+$("#c-r2").value,relay_spare:+$("#c-r3").value}}),
+  storage:()=>({storage:{retention_days:+$("#c-ret").value}}),
+};
+$$("[data-save]").forEach(b=>b.onclick=async()=>{
+  try{
+    const r=await post("/api/settings",PATCHES[b.dataset.save]());
+    const n=Object.keys(r.applied).length;
+    flash("#msg-set",n?`${n} Einstellung${n>1?"en":""} gespeichert.`+
+      (r.restart_required.length?" Neustart erforderlich.":""):"Keine Änderung.");
+    editing=false; refresh(); loadSettings();
+  }catch(e){flash("#msg-set",e.message,false)}
+});
+$$("#m-entry button,#m-gate button").forEach(b=>b.onclick=()=>{
+  editing=true;
+  [...b.parentElement.children].forEach(x=>x.classList.remove("on"));b.classList.add("on");
+});
+$$("[data-btn]").forEach(b=>b.onclick=async()=>{
+  try{await post("/api/button",{button:b.dataset.btn,event:b.dataset.ev});refresh()}
+  catch(e){flash("#msg-set",e.message,false)}
+});
+$$("[data-relay]").forEach(b=>b.onclick=async()=>{
+  b.disabled=true;
+  try{const r=await post("/api/test/relay",{relay:b.dataset.relay,seconds:1});
+      flash("#msg-set",r.ok?"Relais geschaltet — Verdrahtung prüfen.":
+        "Relais nicht verfügbar (Mock-Modus?).",r.ok)}
+  catch(e){flash("#msg-set",e.message,false)}
+  setTimeout(()=>{b.disabled=false},1500);
+});
+const RESET_TEXT={
+  events:{t:"Ereignis- und Torprotokoll löschen?",
+          d:"Alle erfassten Kennzeichen werden entfernt. Whitelist, Kameras und Zählerstand bleiben."},
+  counters:{t:"Protokolle und Tageszähler löschen?",
+          d:"Zusätzlich zur Protokollierung geht die Tagesstatistik verloren."},
+  state:{t:"Protokolle, Statistik und Zählerstand zurücksetzen?",
+          d:"Die Belegung wird auf 0 gesetzt und muss neu eingezählt werden."},
+  factory:{t:"Wirklich auf Werkszustand zurücksetzen?",
+          d:"Whitelist, Kameraliste und alle Einstellungen werden gelöscht. Nur die Gerätekennung bleibt. Das lässt sich nicht rückgängig machen."}};
+
+$$("[data-reset]").forEach(b=>b.onclick=async()=>{
+  const scope=b.dataset.reset, info=RESET_TEXT[scope];
+  if(!confirm(info.t+"\n\n"+info.d))return;
+  // Zweite Rückfrage nur beim Werkszustand - dort ist der Schaden am größten.
+  if(scope==="factory"&&!confirm("Letzte Warnung: Whitelist und Kameras sind "+
+     "danach unwiederbringlich weg. Fortfahren?"))return;
+  b.disabled=true;
+  try{
+    const r=await post("/api/reset",{scope,confirm:true});
+    const n=Object.entries(r.removed).filter(([,v])=>v>0)
+      .map(([k,v])=>`${v}× ${k}`).join(", ");
+    flash("#msg-reset","Zurückgesetzt."+(n?" Entfernt: "+n:" Es gab nichts zu löschen."));
+    refresh(); loadWhitelist(); loadGate(); loadCameras(); loadSettings();
+  }catch(e){flash("#msg-reset",e.message,false)}
+  setTimeout(()=>{b.disabled=false},1000);
+});
+
+$("#btn-export").onclick=async()=>{
+  try{
+    const data=await api("/api/export");
+    const name=(settings.device&&settings.device.serial||"anlage")+"-konfiguration.json";
+    const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],
+      {type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download=name;a.click();
+    URL.revokeObjectURL(url);
+    flash("#msg-set","Konfiguration exportiert.");
+  }catch(e){flash("#msg-set",e.message,false)}
+};
+$("#btn-import").onclick=()=>$("#file-import").click();
+$("#file-import").onchange=async ev=>{
+  const file=ev.target.files[0]; if(!file)return;
+  try{
+    const payload=JSON.parse(await file.text());
+    if(!confirm("Konfiguration dieser Anlage überschreiben?"))return;
+    const r=await post("/api/import",payload);
+    flash("#msg-set",`Übernommen: ${Object.keys(r.applied).length} Einstellungen, `+
+      `${r.whitelist_imported} Whitelist-Einträge.`+
+      (r.restart_required.length?" Neustart erforderlich.":""));
+    editing=false; refresh(); loadSettings(); loadWhitelist();
+  }catch(e){flash("#msg-set","Datei nicht lesbar: "+e.message,false)}
+  ev.target.value="";
+};
+
+/* Demodaten, damit die Oberfläche auch ohne laufendes Backend beurteilbar ist */
+const DEMO={site:"Parkhaus",occupancy:96,capacity:120,free:24,known:88,unknown:8,
+  signal:"gruen",mode:"auto",cpu_temp:47.5,uptime_seconds:93600,
+  today:{entered:214,left:189},stats:{duplicates:37,phantom_exits:2,expired:1},
+  thresholds:{red_below_free:1,release_at_free:3},
+  gate:{enabled:true,pulse_seconds:1,cooldown_seconds:10,open_on:"both",opens:42,rejects:7,
+        last:{opened:true,reason:"Whitelist",plate:"MZAB123",label:"Hausmeister"}},
+  source:{type:"demo",connected:true},
+  modules:{entry_control:true,gate_control:true},
+  device:{serial:"AOU-DEMO01",location:""},restart_required:[],hardware_fallback:"",simulated:false,
+  version:"0.9.0",build:"2026-07-30",
+  setup_mode:false,setup_capacity:120,
+  cameras:{total:2,assigned:2,unassigned:0,unassigned_events:0}};
+const DEMO_CAMS=[
+ {id:1,mac:"AABBCC000001",name:"Einfahrt Nord",direction:"in",active:1,
+  event_count:1284,last_seen:"2026-07-30T08:14:00Z",last_plate:"MZKL8821"},
+ {id:2,mac:"AABBCC000002",name:"Ausfahrt Sued",direction:"out",active:1,
+  event_count:1197,last_seen:"2026-07-30T08:13:00Z",last_plate:"WIRT204"}];
+const DEMO_WL=[
+ {id:1,plate:"MZAB123",label:"Hausmeister",note:"",active:1,valid_from:null,valid_until:null,use_count:128,last_used:"2026-07-29T06:12:00Z"},
+ {id:2,plate:"WIK4711",label:"Lieferdienst Nord",note:"Mo–Fr",active:1,valid_from:null,valid_until:"2026-12-31T00:00:00Z",use_count:44,last_used:"2026-07-28T14:03:00Z"},
+ {id:3,plate:"FGH99",label:"Reinigung",note:"",active:0,valid_from:null,valid_until:null,use_count:9,last_used:null}];
+const DEMO_GATE=[
+ {ts:"2026-07-29T06:12:00Z",plate:"MZAB123",label:"Hausmeister",opened:1,reason:"Whitelist"},
+ {ts:"2026-07-29T05:48:00Z",plate:"FGH99",label:"Reinigung",opened:0,reason:"deaktiviert"}];
+const DEMO_EV=[
+ {ts:"2026-07-29T08:14:02Z",direction:"in",plate:"MZKL8821",camera:"einfahrt-nord",confidence:.96,accepted:1,reason:"entered",occupancy:96},
+ {ts:"2026-07-29T08:13:41Z",direction:"out",plate:"WIRT204",camera:"ausfahrt-sued",confidence:.91,accepted:1,reason:"left",occupancy:95},
+ {ts:"2026-07-29T08:13:38Z",direction:"out",plate:"WIRT204",camera:"ausfahrt-sued",confidence:.88,accepted:0,reason:"duplicate",occupancy:96}];
+
+async function loadGate(){
+  if(demo)return paintGateLog(DEMO_GATE);
+  try{paintGateLog(await api("/api/gate/log?limit=30"))}catch(e){}
+}
+function showOffline(){
+  const n=$("#offline-note");
+  n.className="banner-msg err";
+  n.innerHTML="⚠ <b>Keine Verbindung zum Gerät.</b> Die angezeigten Werte sind "+
+    "nicht aktuell. Dienst prüfen: <code>systemctl status addonunit</code>";
+  ["#e-pct","#e-free","#e-occ","#e-cap"].forEach(id=>{$(id).textContent="–"});
+  $("#e-banner").className="banner";
+  $("#e-lamp-r").className="lamp r"; $("#e-lamp-g").className="lamp g";
+  $("#e-state").textContent="Zustand unbekannt";
+  $("#e-state-sub").textContent="Keine Verbindung zum Gerät";
+  $("#s-conn").textContent="● keine Verbindung";
+  $("#s-conn").style.color="var(--red)";
+}
+
+async function refresh(){
+  try{
+    const [s,ev]=await Promise.all([api("/api/state"),api("/api/events?limit=40")]);
+    demo=false; $("#offline-note").className="banner-msg";
+    paint(s); paintEvents(ev);
+  }catch(err){
+    // Demodaten NUR, wenn die Datei lokal geoeffnet wurde (Designvorschau).
+    // Auf dem Geraet waeren erfundene Zahlen gefaehrlich: Faellt der Dienst
+    // aus, saehe die Oberflaeche aus wie eine laufende Anlage mit freier Einfahrt.
+    if(location.protocol==="file:"){
+      if(!demo){demo=true;whitelist=DEMO_WL;paintWhitelist();paintGateLog(DEMO_GATE)}
+      paint(DEMO); paintEvents(DEMO_EV);
+      return;
+    }
+    showOffline();
+  }
+}
+refresh(); loadWhitelist(); loadGate(); loadSettings(); loadCameras();
+setInterval(refresh,2000);
+setInterval(()=>{loadWhitelist();loadGate();loadSettings();loadCameras()},10000);
+</script>
+</body>
+</html>

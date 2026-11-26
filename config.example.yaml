@@ -1,0 +1,158 @@
+# Add-On-Unit - Konfiguration
+# Kopieren nach config.yaml und anpassen. Alles, was hier fehlt, kommt aus
+# den Vorgabewerten in addonunit/config.py.
+
+site:
+  name: "Parkhaus"        # erscheint auf dem LCD, max. 13 Zeichen sichtbar
+  capacity: 120           # Stellplaetze insgesamt
+
+counting:
+  debounce_seconds: 30    # dasselbe Kennzeichen zaehlt in dieser Zeit nur einmal
+  max_stay_hours: 24      # danach gilt ein Fahrzeug als laengst ausgefahren
+  purge_interval_seconds: 300
+
+lights:
+  red_below_free: 1       # rot, sobald weniger als so viele Plaetze frei sind
+  release_at_free: 3      # erst ab so vielen freien Plaetzen wieder gruen
+  full_sign: true         # zweites Relais als "VOLL"-Schild mitschalten
+
+hardware:
+  driver: pi              # "pi" auf dem Geraet, "mock" nur zum Entwickeln
+
+  # Relaisboard Waveshare 3-Kanal, low-aktiv.
+  # Kanal 1 als Umschalter: stromlos = NC = ROT, angezogen = NO = GRUEN.
+  relay_signal: 26        # BCM 26 = Pin 37
+  relay_gate: 20          # BCM 20 = Pin 38 - Torsteuerung (Impuls)
+  relay_spare: 21         # BCM 21 = Pin 40
+
+  button_a: 5             # BCM 5 = Pin 29, gegen GND, interner Pull-up
+  button_b: 6             # BCM 6 = Pin 31
+  # Bedienung: + und - korrigieren den Fahrzeugbestand direkt.
+  # Beide zusammen 2 s halten oeffnet das Menue fuer die Stellplatzanzahl.
+  hold_seconds: 2.0         # beide Taster so lange halten = Menue
+  setup_exit_seconds: 5.0   # Wartezeit im Menue bis Uebernehmen
+  both_window: 0.25         # Fenster, in dem zwei Druecke als gleichzeitig gelten
+  repeat_delay: 0.6         # Halten: Wartezeit bis zum Dauerlauf
+  repeat_interval: 0.30     # Startabstand der Wiederholungen
+  repeat_min_interval: 0.05 # schnellster Abstand nach Beschleunigung
+
+  fan_pin: 12             # BCM 12 = Pin 32, ueber Logic-Level-MOSFET
+  fan_on_celsius: 60.0
+  fan_off_celsius: 52.0   # Abstand = Hysterese, sonst taktet der Luefter
+
+  lcd_address: null       # null = 0x27. Echte Adresse: i2cdetect -y 1
+  lcd_port: 1
+  backlight_seconds: 60   # Beleuchtung nach Tastendruck, 0 = dauerhaft an
+
+# --------------------------------------------------------------------------
+# Torsteuerung: oeffnet fuer Kennzeichen aus der Whitelist ueber Relaiskanal 2.
+# Unabhaengig von der Ampel - die regelt den allgemeinen Verkehr nach Belegung.
+# Whitelist wird in der Weboberflaeche gepflegt, nicht hier.
+# --------------------------------------------------------------------------
+gate:
+  enabled: true
+  pulse_seconds: 1.0       # Impulsdauer. Torantriebe wollen einen Taster-Impuls,
+                           # keinen dauerhaft geschlossenen Kontakt.
+  cooldown_seconds: 10.0   # Sperrzeit je Kennzeichen gegen Doppelimpulse
+  open_on: both            # "in" | "out" | "both"
+
+source:
+  # "http"      Kameras schicken ihre POSTs direkt an den Pi (Normalbetrieb)
+  # "mqtt"      ueber einen lokalen Mosquitto
+  # "simulator" NUR zum Entwickeln: erzeugt erfundene Fahrzeuge. Zusammen mit
+  #             driver: pi schaltet er die ECHTE Ampel nach Phantasiedaten.
+  type: http
+
+  # Nur fuer type: http. Wird als ?token=... an die URL gehaengt, die in der
+  # Kamera hinterlegt wird:
+  #   http://<pi-ip>:8080/api/lpr/einfahrt?token=...
+  # Ohne Token kann jeder, der den Pi erreicht, Ereignisse einspeisen - und
+  # damit ueber die Whitelist das Tor oeffnen.
+  http_token: ""
+
+  log_raw: true           # jede empfangene Nachricht mitschreiben
+  raw_log_path: data/raw_events.jsonl
+
+mqtt:
+  host: 127.0.0.1         # lokaler Mosquitto auf dem Pi
+  port: 1883
+  username: null
+  password: null
+  topic: "anpr/#"
+  client_id: addonunit
+
+  # ---------------------------------------------------------------------
+  # Feldzuordnung. Die Vorgaben sind geraten - beim ersten Lauf ein Auto
+  # durchfahren lassen, dann in data/raw_events.jsonl nachsehen, wie die
+  # Kamera das Ereignis wirklich aufbaut, und die Pfade hier anpassen.
+  # Punktnotation, Listenindex als Zahl:  results.0.plate
+  # ---------------------------------------------------------------------
+  # --- Fuer Arvoo/SmartSys-Kameras ---
+  # plate_path: "object.licensePlate.textNormalized"
+  # confidence_path: "object.licensePlate.confidence"
+  # direction_path: ""      # Arvoo hat kein Ein-/Ausfahrtsfeld
+  plate_path: "plate"
+  direction_path: "direction"
+  timestamp_path: "timestamp"
+  camera_path: "camera"
+  # Pfad zur MAC-Adresse. Ueber sie wird die Kamera erkannt und ihrer Richtung
+  # zugeordnet - gepflegt wird das in der Oberflaeche unter "Kameras", nicht
+  # hier. Unbekannte Kameras legen sich beim ersten Ereignis selbst an.
+  mac_path: "mac"
+
+  # Bewegungsrichtung relativ zur Kamera. Arvoo meldet unter
+  # velocity.direction "S" (Fahrzeug faehrt auf die Kamera zu) oder "N"
+  # (faehrt weg) - das ist KEINE Ein-/Ausfahrt. Was es bedeutet, haengt an der
+  # Montage und wird je Kamera in der Oberflaeche unter "Kameras" festgelegt.
+  motion_path: "velocity.direction"
+  motion_toward: ["S", "toward", "approaching", "forward"]
+  motion_away:   ["N", "away", "departing", "reverse"]
+  confidence_path: "confidence"
+
+  # Feste Richtung je Kamera-Topic. Hat Vorrang vor dem Richtungsfeld.
+  # Bei getrennten Kameras fuer Ein- und Ausfahrt die verlaesslichere
+  # Zuordnung: Jede Kamera meldet ihre Richtung relativ zu sich selbst - ein
+  # ausfahrendes Fahrzeug "naehert" sich der Ausfahrtskamera. Wildcards mit *.
+  topic_direction: {}
+  #  anpr/einfahrt: in
+  #  anpr/ausfahrt: out
+
+  # Jede Richtungsbezeichnung, die die Kamera liefern kann, muss hier auf
+  # in oder out abgebildet sein. Unbekannte Werte werden verworfen und
+  # protokolliert - lieber nichts zaehlen als falsch zaehlen.
+  direction_map:
+    in: in
+    entry: in
+    approaching: in
+    forward: in
+    einfahrt: in
+    out: out
+    exit: out
+    departing: out
+    reverse: out
+    ausfahrt: out
+
+simulator:
+  interval_seconds: 5.0
+  pool_size: 40
+  duplicate_chance: 0.15    # Anteil Doppellesungen
+  missed_exit_chance: 0.05  # Anteil verlorener Ausfahrten
+
+web:
+  host: "0.0.0.0"
+  port: 8080
+  auth_enabled: true
+  # Kameras schicken Kennzeichenbilder mit. Zu eng gesetzt lehnt der Server
+  # ab, die Kamera wiederholt und staut auf ("results pending").
+  max_upload_mb: 32
+  username: admin
+  password: "bitte-aendern"   # !! vor jeder Portfreigabe aendern !!
+
+storage:
+  database: data/addonunit.db
+  retention_days: 7    # danach werden Kennzeichen im Protokoll geleert,
+                       # die Zaehlerstaende bleiben erhalten (DSGVO)
+
+logging:
+  level: INFO
+  file: null           # z. B. /var/log/addonunit.log
