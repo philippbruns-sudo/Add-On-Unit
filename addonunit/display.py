@@ -111,6 +111,26 @@ def render_gate_opening(plate: str = "",
     ]
 
 
+def render_write_error(occupancy: int = 0, capacity: int = 0,
+                       now: datetime | None = None) -> list[str]:
+    """Anzeige bei Schreibfehlern in der Datenbank.
+
+    Eine sterbende SD-Karte mountet das Dateisystem read-only. Die Steuerung
+    laeuft dann weiter, verliert aber jede Aenderung beim naechsten Neustart.
+    Das muss vor Ort sichtbar sein, nicht nur im Protokoll - sonst merkt es
+    wieder niemand eine Woche lang. Belegung bleibt in Zeile 3, damit die
+    Anlage weiter bedienbar ist.
+    """
+    now = now or datetime.now()
+    return [
+        _fit("!! STOERUNG !!"),
+        _fit("SPEICHER DEFEKT"),
+        _fit(_pair("Bestand %d/%d" % (occupancy, capacity),
+                   now.strftime("%H:%M"))),
+        _fit("SD-Karte pruefen"),
+    ]
+
+
 def render_stopped(site: str, now: datetime | None = None) -> list[str]:
     """Anzeige beim geordneten Beenden.
 

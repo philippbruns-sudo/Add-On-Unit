@@ -160,9 +160,10 @@ def main() -> int:
     controller.start()
     source.start()
 
-    removed = store.purge_personal_data(int(cfg["storage"].get("retention_days", 7)))
-    if removed:
-        log.info("%d Kennzeichen aelterer Ereignisse anonymisiert", removed)
+    # Einmal direkt nach dem Start aufraeumen, danach laufend im Sekundentakt
+    # des Controllers. Nur beim Start reichte nicht: ein Seriengeraet startet
+    # monatelang nicht neu.
+    controller._cleanup_storage()
 
     stopping = False
 

@@ -12,8 +12,8 @@ installiert wurde - auch zwischen zwei Freigaben.
 
 from pathlib import Path as _Path
 
-__version__ = "1.0.0"
-__build__ = "2026-09-21"
+__version__ = "1.1.0"
+__build__ = "2026-12-03"
 
 
 def _revision() -> str:

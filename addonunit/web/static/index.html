@@ -193,6 +193,7 @@ tbody tr:hover{background:#fafbfc}
     <div class="banner-msg" id="offline-note" style="margin-bottom:14px"></div>
     <div class="banner-msg" id="sim-note" style="margin-bottom:14px"></div>
     <div class="banner-msg" id="hw-note" style="margin-bottom:14px"></div>
+    <div class="banner-msg" id="store-note" style="margin-bottom:14px"></div>
     <div class="banner-msg" id="restart-note" style="margin-bottom:14px"></div>
 
     <!-- ============ EINFAHRTKONTROLLE ============ -->
@@ -806,6 +807,20 @@ function paint(s){
       "<br>Meist fehlt der Pin-Treiber: <code>sudo /opt/addonunit/.venv/bin/pip install lgpio</code>"+
       " und <code>sudo systemctl restart addonunit</code>";}
   else hwn.className="banner-msg";
+  // Schreibfehler sind der Vorbote einer sterbenden SD-Karte. Das Gerät läuft
+  // dann noch, verliert aber beim nächsten Neustart alles seit dem Fehler.
+  const stn=$("#store-note");
+  const st=s.storage||{};
+  if(st.write_error){stn.className="banner-msg err";
+    stn.innerHTML="⚠ <b>Datenbank nicht beschreibbar — Zählerstand geht beim nächsten "+
+      "Neustart verloren.</b><br>Meldung: <code>"+st.write_error+"</code>"+
+      "<br>Meist ist das Dateisystem read-only und die SD-Karte defekt: "+
+      "<code>mount | grep ' / '</code> prüfen, Karte tauschen.";}
+  else if(st.free_mb!==null&&st.free_mb!==undefined&&st.free_mb<50){
+    stn.className="banner-msg err";
+    stn.innerHTML="⚠ <b>Nur noch "+st.free_mb+" MB frei.</b> Protokoll über "+
+      "„Protokoll zurücksetzen\" leeren oder Karte prüfen.";}
+  else stn.className="banner-msg";
   const rr=s.restart_required||[];
   const rnote=$("#restart-note");
   if(rr.length){rnote.className="banner-msg err";

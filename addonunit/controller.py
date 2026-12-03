@@ -106,6 +106,11 @@ class Controller:
         self._ticker: threading.Thread | None = None
         self._last_purge = 0.0
         self._last_save = 0.0
+        # Aufraeumen laufend, nicht nur beim Start: ein Seriengeraet laeuft
+        # Monate durch und wuerde sonst nie etwas loeschen.
+        self._last_cleanup = 0.0
+        self.cleanup_interval = float(
+            config.get("storage", {}).get("cleanup_interval_seconds", 900))
 
         hardware.on_button(self.handle_button)
 
@@ -158,6 +163,40 @@ class Controller:
         mode = self.store.load_state("mode")
         if mode in {m.value for m in Mode}:
             self.light.mode = Mode(mode)
+
+    def _cleanup_storage(self) -> None:
+        """Laufendes Aufraeumen der Datenbank.
+
+        Lief vorher nur beim Programmstart. Ein Seriengeraet startet
+        monatelang nicht neu - entsprechend wurde nie etwas geloescht, bis
+        die Datei zu gross und die Karte verschlissen war. Jede der Funktionen
+        prueft selbst, ob es etwas zu tun gibt, und schreibt nur dann.
+        """
+        cfg = self.config.get("storage", {})
+        try:
+            if cfg.get("clear_plate_after_exit", True):
+                cleared = self.store.anonymise_departed()
+                if cleared:
+                    log.info("%d Kennzeichen nach Ausfahrt geloescht", cleared)
+
+            hours = float(cfg.get("retention_hours", 48))
+            anonymised = self.store.purge_personal_data(retention_hours=hours)
+            if anonymised:
+                log.info("%d Kennzeichen nach %g Stunden geloescht",
+                         anonymised, hours)
+
+            trimmed = self.store.trim_events(int(cfg.get("max_events", 2000)))
+            trimmed += self.store.trim_gate_log(
+                int(cfg.get("max_gate_log", 1000)))
+            if trimmed:
+                log.info("%d alte Protokollzeilen entfernt", trimmed)
+
+            if self.source is not None:
+                rotate = getattr(self.source, "rotate_raw_log", None)
+                if callable(rotate):
+                    rotate()
+        except Exception:  # noqa: BLE001
+            log.exception("Aufraeumen der Datenbank fehlgeschlagen")
 
     def _persist(self) -> None:
         with self._lock:
@@ -404,6 +443,15 @@ class Controller:
         else:
             signal = self.light.signal
 
+        # Ein Schreibfehler geht allem voran: ohne Speicher ist jede
+        # Belegungsanzeige nur noch bis zum naechsten Neustart gueltig. Nur
+        # der Einrichtmodus darf nicht verdraengt werden, sonst laesst sich
+        # die Stellplatzanzahl nicht mehr einstellen.
+        if not self.setup_mode and self.store.write_error:
+            self.hardware.write_display(display.render_write_error(
+                self.occupancy.occupancy, self.occupancy.capacity))
+            return
+
         # Tormeldung geht allem voran - ausser dem Einrichtmodus: Wer gerade
         # die Stellplatzanzahl einstellt, soll nicht herausgeworfen werden.
         if not self.setup_mode and \
@@ -474,13 +522,18 @@ class Controller:
                 # hintereinander. Nicht jede einzeln in die Datenbank
                 # schreiben - das waere unnoetiger Schreibverschleiss auf der
                 # SD-Karte. Stattdessen kurz nach der letzten Aenderung.
+                #
+                # Kein zeitgesteuertes Schreiben daneben: ein Intervall ohne
+                # Aenderungspruefung hat auf einem Kundengeraet die Karte in
+                # einem Monat verschlissen. _persist() prueft selbst, ob sich
+                # etwas geaendert hat, und schreibt nur dann.
                 if self._dirty and now - self._setup_touched > 1.5:
                     self._dirty = False
-                    self._last_save = now
                     self._persist()
-                elif now - self._last_save > 30:
-                    self._last_save = now
-                    self._persist()
+
+                if now - self._last_cleanup > self.cleanup_interval:
+                    self._last_cleanup = now
+                    self._cleanup_storage()
 
                 self._update_fan()
                 with self._lock:
@@ -534,6 +587,7 @@ class Controller:
                     "release_at_free": self.light.release_at_free,
                 },
                 "gate": self.gate.status(),
+                "storage": self.store.storage_health(),
                 "cameras": self.cameras.summary(),
                 "modules": {
                     "entry_control": self.entry_control,

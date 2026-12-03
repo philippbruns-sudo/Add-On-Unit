@@ -79,8 +79,14 @@ DEFAULTS: dict[str, Any] = {
         # Token fuer den HTTP-Empfang. Wird als ?token=... an die URL gehaengt,
         # die in der Kamera hinterlegt wird.
         "http_token": "",
-        "log_raw": True,
+        # Rohdatenmitschnitt ist ein Werkzeug fuer die Einrichtung, kein
+        # Dauerbetrieb: jede Kameranachricht landet samt Bildverweis als Zeile
+        # auf der SD-Karte. Zum Anlernen einer neuen Kamera kurz einschalten,
+        # danach wieder aus. max_raw_log_mb begrenzt den Schaden, falls es
+        # eingeschaltet vergessen wird.
+        "log_raw": False,
         "raw_log_path": "data/raw_events.jsonl",
+        "max_raw_log_mb": 5,
     },
     "mqtt": {
         "host": "127.0.0.1",
@@ -138,7 +144,17 @@ DEFAULTS: dict[str, Any] = {
     },
     "storage": {
         "database": "data/addonunit.db",
-        "retention_days": 7,
+        # Kennzeichen sind personenbezogen und auf einer SD-Karte zudem
+        # Schreiblast. Beide Grenzen greifen: nach der Ausfahrt sofort, und
+        # spaetestens nach 48 Stunden fuer alles, was nie ausgefahren ist.
+        "clear_plate_after_exit": True,
+        "retention_hours": 48,
+        "retention_days": 7,       # Altlast, nur falls jemand Tage setzt
+        # Obergrenzen gegen unbegrenzt wachsende Tabellen. Die Tageszaehler
+        # in counters bleiben davon unberuehrt, die Statistik also komplett.
+        "max_events": 2000,
+        "max_gate_log": 1000,
+        "cleanup_interval_seconds": 900,
     },
     "logging": {
         "level": "INFO",

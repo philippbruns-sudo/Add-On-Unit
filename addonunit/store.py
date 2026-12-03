@@ -14,6 +14,7 @@ Ablauf; die aggregierten Zaehlerstaende bleiben davon unberuehrt.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from .models import Decision, Direction, PlateEvent
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -95,13 +98,87 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         # WAL ueberlebt einen harten Stromausfall deutlich besser als der
         # Standardmodus - bei einer Anlage ohne USV nicht unwichtig.
+
+        # Schreibstatistik. Ein Seriengeraet laeuft Monate durch; wenn die
+        # Karte stirbt, muss nachvollziehbar sein, wie viel geschrieben wurde
+        # und wann der letzte Schreibvorgang gelang.
+        self.writes = 0
+        self.last_write: datetime | None = None
+        self.write_error = ""
+        self.write_errors = 0
+        # Letzter geschriebener Zustandswert je Schluessel. Nur damit laesst
+        # sich erkennen, ob ein save_state ueberhaupt etwas aendert - ohne
+        # diesen Vergleich schrieb das Geraet rund 90.000 Mal im Monat
+        # denselben Wert auf die Karte.
+        self._state_cache: dict[str, str] = {}
+
         with self._lock:
             self._conn.executescript(SCHEMA)
-            self._conn.commit()
+            self._commit()
 
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    # ------------------------------------------------------------------ #
+    # Schreiben
+    # ------------------------------------------------------------------ #
+
+    def _commit(self) -> bool:
+        """Schreibt und meldet Fehler, statt sie zu verschlucken.
+
+        Eine sterbende SD-Karte zeigt sich zuerst als read-only gemountetes
+        Dateisystem. Genau das hat beim Kundengeraet eine Woche lang niemand
+        bemerkt, weil die Ausnahme in einem Sammel-except landete. Deshalb
+        wird der Fehler hier festgehalten und vom Controller auf Display und
+        Oberflaeche gebracht.
+
+        Aufrufer haelt ``self._lock``.
+        """
+        try:
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self.write_errors += 1
+            self.write_error = str(exc)
+            log.error("=" * 60)
+            log.error("SCHREIBFEHLER IN DER DATENBANK: %s", exc)
+            log.error("Datei: %s", self.path)
+            log.error("Haeufig ist das Dateisystem read-only - die SD-Karte")
+            log.error("ist dann meist defekt. Pruefen mit: mount | grep ' / '")
+            log.error("=" * 60)
+            try:
+                self._conn.rollback()
+            except sqlite3.Error:
+                pass
+            return False
+        self.writes += 1
+        self.last_write = datetime.now(timezone.utc)
+        if self.write_error:
+            log.warning("Datenbank wieder beschreibbar")
+            self.write_error = ""
+        return True
+
+    def storage_health(self) -> dict[str, Any]:
+        """Kennzahlen fuer /healthz und das Frontend."""
+        free_mb = None
+        try:
+            import shutil as _sh
+            free_mb = round(_sh.disk_usage(self.path.parent).free / 1048576, 1)
+        except OSError:
+            pass
+        size_mb = None
+        try:
+            size_mb = round(self.path.stat().st_size / 1048576, 2)
+        except OSError:
+            pass
+        return {
+            "writes": self.writes,
+            "last_write": self.last_write.isoformat() if self.last_write else None,
+            "write_error": self.write_error,
+            "write_errors": self.write_errors,
+            "free_mb": free_mb,
+            "database_mb": size_mb,
+        }
 
     # ------------------------------------------------------------------ #
 
@@ -133,7 +210,7 @@ class Store:
                     f"UPDATE counters SET {column} = {column} + 1 WHERE day = ?",
                     (day,),
                 )
-            self._conn.commit()
+            self._commit()
 
     def recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
@@ -161,14 +238,28 @@ class Store:
 
     # ------------------------------------------------------------------ #
 
-    def save_state(self, key: str, value: Any) -> None:
+    def save_state(self, key: str, value: Any) -> bool:
+        """Schreibt nur, wenn sich der Wert wirklich geaendert hat.
+
+        Gibt zurueck, ob geschrieben wurde. Der Vergleich ist der eigentliche
+        Schutz der SD-Karte: im Leerlauf aendert sich der Zustand minutenlang
+        nicht, und ein unveraenderter Wert hat auf der Karte nichts verloren.
+        """
+        encoded = json.dumps(value, sort_keys=True)
         with self._lock:
+            if self._state_cache.get(key) == encoded:
+                return False
             self._conn.execute(
                 "INSERT INTO state (key, value) VALUES (?,?)"
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (key, json.dumps(value)),
+                (key, encoded),
             )
-            self._conn.commit()
+            if not self._commit():
+                # Nicht in den Cache aufnehmen - sonst gilt ein Wert als
+                # geschrieben, der die Karte nie erreicht hat.
+                return False
+            self._state_cache[key] = encoded
+            return True
 
     def load_state(self, key: str, default: Any = None) -> Any:
         with self._lock:
@@ -221,7 +312,7 @@ class Store:
                 " direction=excluded.direction, active=excluded.active,"
                 " note=excluded.note",
                 (key, name, direction, int(active), note, now))
-            self._conn.commit()
+            self._commit()
             row = self._conn.execute("SELECT * FROM cameras WHERE mac = ?",
                                      (key,)).fetchone()
         return dict(row)
@@ -244,14 +335,14 @@ class Store:
         with self._lock:
             cur = self._conn.execute(
                 f"UPDATE cameras SET {', '.join(sets)} WHERE id = ?", values)
-            self._conn.commit()
+            self._commit()
         return cur.rowcount > 0
 
     def delete_camera(self, camera_id: int) -> bool:
         with self._lock:
             cur = self._conn.execute("DELETE FROM cameras WHERE id = ?",
                                      (camera_id,))
-            self._conn.commit()
+            self._commit()
         return cur.rowcount > 0
 
     def touch_camera(self, mac: str, plate: str = "") -> None:
@@ -262,7 +353,7 @@ class Store:
                 " last_seen = ?, last_plate = ? WHERE mac = ?",
                 (datetime.now(timezone.utc).isoformat(), plate,
                  normalise_mac(mac)))
-            self._conn.commit()
+            self._commit()
 
     # ------------------------------------------------------------------ #
     # Whitelist fuer die Torsteuerung
@@ -321,7 +412,7 @@ class Store:
                  valid_until.isoformat() if valid_until else None,
                  datetime.now(timezone.utc).isoformat()),
             )
-            self._conn.commit()
+            self._commit()
             row = self._conn.execute(
                 "SELECT * FROM whitelist WHERE plate = ?", (key,)).fetchone()
         return dict(row)
@@ -344,14 +435,14 @@ class Store:
         with self._lock:
             cur = self._conn.execute(
                 f"UPDATE whitelist SET {', '.join(sets)} WHERE id = ?", values)
-            self._conn.commit()
+            self._commit()
         return cur.rowcount > 0
 
     def delete_whitelist(self, entry_id: int) -> bool:
         with self._lock:
             cur = self._conn.execute(
                 "DELETE FROM whitelist WHERE id = ?", (entry_id,))
-            self._conn.commit()
+            self._commit()
         return cur.rowcount > 0
 
     def touch_whitelist(self, plate: str) -> None:
@@ -362,7 +453,7 @@ class Store:
                 " WHERE plate = ?",
                 (datetime.now(timezone.utc).isoformat(), normalise_plate(plate)),
             )
-            self._conn.commit()
+            self._commit()
 
     def record_gate(self, plate: str, label: str, opened: bool,
                     reason: str) -> None:
@@ -373,7 +464,7 @@ class Store:
                 (datetime.now(timezone.utc).isoformat(), plate, label,
                  int(opened), reason),
             )
-            self._conn.commit()
+            self._commit()
 
     def gate_log(self, limit: int = 40) -> list[dict[str, Any]]:
         with self._lock:
@@ -446,7 +537,7 @@ class Store:
                     (json.dumps(keep),))
                 removed["settings"] = 1
 
-            self._conn.commit()
+            self._commit()
             # Speicher freigeben - sonst bleibt die Datei so gross wie vorher,
             # und geloeschte Kennzeichen stehen weiterhin in den Datenbloecken.
             self._conn.execute("VACUUM")
@@ -454,21 +545,97 @@ class Store:
 
     # ------------------------------------------------------------------ #
 
-    def purge_personal_data(self, retention_days: int) -> int:
+    def purge_personal_data(self, retention_days: int = 0,
+                            retention_hours: float = 0) -> int:
         """Kennzeichen aelterer Ereignisse anonymisieren.
 
         Die Zeile bleibt fuer die Statistik erhalten, das Kennzeichen wird
         entfernt. Das ist der Kompromiss zwischen Nachvollziehbarkeit und
-        Datensparsamkeit.
+        Datensparsamkeit. ``retention_hours`` gewinnt, wenn beides gesetzt
+        ist - die Stundenangabe ist die genauere.
         """
-        if retention_days <= 0:
+        hours = float(retention_hours) if retention_hours else retention_days * 24
+        if hours <= 0:
             return 0
         cutoff = (datetime.now(timezone.utc)
-                  - timedelta(days=retention_days)).isoformat()
+                  - timedelta(hours=hours)).isoformat()
         with self._lock:
+            # Erst zaehlen: eine UPDATE-Anweisung, die nichts trifft, kostet
+            # trotzdem einen Schreibvorgang auf der Karte.
+            pending = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM events WHERE ts < ? AND plate != ''",
+                (cutoff,)).fetchone()["n"]
+            if not pending:
+                return 0
             cur = self._conn.execute(
                 "UPDATE events SET plate = '' WHERE ts < ? AND plate != ''",
                 (cutoff,),
             )
-            self._conn.commit()
+            self._commit()
+            return cur.rowcount
+
+    def anonymise_departed(self) -> int:
+        """Kennzeichen leeren, sobald das Fahrzeug die Anlage verlassen hat.
+
+        Solange ein Auto drinsteht, braucht die Zaehllogik sein Kennzeichen.
+        Danach nicht mehr: dann ist es nur noch ein personenbezogenes Datum
+        ohne Zweck. Die Zeile selbst bleibt stehen, damit das Protokoll
+        nachvollziehbar bleibt.
+        """
+        with self._lock:
+            # Kennzeichen, deren letztes angenommenes Ereignis eine Ausfahrt
+            # war - das Fahrzeug ist dann weg.
+            rows = self._conn.execute(
+                "SELECT plate FROM events WHERE plate != '' AND accepted = 1"
+                " GROUP BY plate"
+                " HAVING MAX(CASE WHEN direction = 'in' THEN ts END) IS NULL"
+                "     OR MAX(CASE WHEN direction = 'out' THEN ts END) >"
+                "        MAX(CASE WHEN direction = 'in' THEN ts END)"
+            ).fetchall()
+            plates = [r["plate"] for r in rows]
+            if not plates:
+                return 0
+            marks = ",".join("?" * len(plates))
+            cur = self._conn.execute(
+                f"UPDATE events SET plate = '' WHERE plate IN ({marks})",
+                plates)
+            self._commit()
+            return cur.rowcount
+
+    def trim_events(self, max_rows: int) -> int:
+        """Protokoll auf die jungsten ``max_rows`` Zeilen begrenzen.
+
+        Ohne Obergrenze waechst die Tabelle mit jedem Fahrzeug weiter. Auf
+        einer befahrenen Anlage sind das ueber Monate hunderttausende Zeilen -
+        Platz und Schreibverschleiss, die niemand liest. Die Tageszaehler in
+        ``counters`` bleiben unberuehrt, die Statistik also vollstaendig.
+        """
+        if max_rows <= 0:
+            return 0
+        with self._lock:
+            total = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM events").fetchone()["n"]
+            if total <= max_rows:
+                return 0
+            cur = self._conn.execute(
+                "DELETE FROM events WHERE id NOT IN"
+                " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
+                (max_rows,))
+            self._commit()
+            return cur.rowcount
+
+    def trim_gate_log(self, max_rows: int) -> int:
+        """Dasselbe fuer das Torprotokoll."""
+        if max_rows <= 0:
+            return 0
+        with self._lock:
+            total = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM gate_log").fetchone()["n"]
+            if total <= max_rows:
+                return 0
+            cur = self._conn.execute(
+                "DELETE FROM gate_log WHERE id NOT IN"
+                " (SELECT id FROM gate_log ORDER BY id DESC LIMIT ?)",
+                (max_rows,))
+            self._commit()
             return cur.rowcount

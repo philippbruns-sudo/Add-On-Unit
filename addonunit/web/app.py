@@ -22,7 +22,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 
 from .. import __build__, __revision__, __version__
 from ..gate import clean_plate, parse_date
-from ..models import Mode
+from ..models import Mode, utcnow
 
 log = logging.getLogger("web")
 STATIC = Path(__file__).parent / "static"
@@ -487,9 +487,33 @@ def create_app(controller, config: dict) -> Flask:
     @app.route("/healthz")
     def healthz():
         # Bewusst ohne Auth, damit Monitoring ohne Zugangsdaten pruefen kann.
-        return jsonify({"status": "ok", "version": __version__,
-                        "build": __build__,
-                "revision": __revision__,
-                        "occupancy": controller.occupancy.occupancy})
+        #
+        # "ok" allein hat beim Kundengeraet eine Woche lang nichts verraten,
+        # obwohl die Karte schon read-only war: die Steuerung lief weiter,
+        # nur ohne zu speichern. Deshalb stehen hier jetzt die Werte, an denen
+        # sich genau das erkennen laesst.
+        health = controller.store.storage_health()
+        source = controller.source.status() if controller.source else {}
+        last_event = source.get("last_message")
+        problems = []
+        if health["write_error"]:
+            problems.append("speicher")
+        if health["free_mb"] is not None and health["free_mb"] < 50:
+            problems.append("platz")
+        if controller.hardware_fallback:
+            problems.append("hardware")
+        return jsonify({
+            "status": "fehler" if problems else "ok",
+            "problems": problems,
+            "version": __version__,
+            "build": __build__,
+            "revision": __revision__,
+            "occupancy": controller.occupancy.occupancy,
+            "uptime_seconds": int((utcnow() - controller.started_at)
+                                  .total_seconds()),
+            "storage": health,
+            "last_event": last_event,
+            "hardware_fallback": controller.hardware_fallback,
+        }), (503 if problems else 200)
 
     return app

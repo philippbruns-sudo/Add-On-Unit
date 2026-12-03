@@ -61,8 +61,18 @@ Auf dem Pi: `bash deploy/update.sh` (git pull + Tests + Installation).
 - Der Simulator muss sichtbar sein: Warnblock im Log, `*SIMULATION*` auf dem LCD, rotes Band im Frontend.
 - Frontend-Demodaten nur bei `location.protocol === "file:"`. Auf dem Gerät zeigt ein Verbindungsausfall „Zustand unbekannt", nie erfundene Zahlen.
 
+**SD-Karte — hat auf einem Kundengerät nach einem Monat zum Ausfall geführt**
+- **Nie zeitgesteuert schreiben.** Jeder Schreibvorgang braucht eine echte Änderung. `save_state()` vergleicht gegen den letzten geschriebenen Wert und schreibt nur bei Unterschied; ein Intervall daneben hebt diesen Schutz auf. `TestWriteLoad` prüft das, auch im Quelltext der Tick-Schleife.
+- Jede Aufräumfunktion zählt erst und schreibt nur, wenn es etwas zu tun gibt — sonst wird das Aufräumen selbst zur Schreiblast.
+- Schreibfehler **nie** verschlucken. `Store._commit()` ist die einzige Stelle, die committet; sie meldet den Fehler als Log-Block, über `store.write_error` aufs LCD (`render_write_error`) und als rotes Band im Frontend. Ein read-only gemountetes Dateisystem ist der Vorbote einer sterbenden Karte.
+- `log_raw` ist ein Einrichtungswerkzeug und bleibt ab Werk **aus**. Rotation bei `max_raw_log_mb`, eine Sicherung.
+- Aufräumen läuft **laufend** (`cleanup_interval_seconds`), nicht nur beim Start — ein Seriengerät startet monatelang nicht neu.
+- `/healthz` muss eine sterbende Karte verraten: letzter Schreibvorgang, Schreibfehler, freier Platz, letztes Kameraereignis, HTTP 503 bei Problemen.
+
 **Daten**
 - Kennzeichen sind personenbezogen. Nichts davon ins Repository, keine echten Kennzeichen in Tests.
+- Kennzeichen im Protokoll werden nach der Ausfahrt geleert, spätestens nach `retention_hours` (48). Die Tageszähler in `counters` bleiben davon unberührt.
+- `max_events` / `max_gate_log` deckeln die Protokolltabellen.
 - Gerätekennung `AOU-…` entsteht beim ersten Start und überlebt jedes Zurücksetzen.
 
 ## Vorgehen bei Änderungen

@@ -24,11 +24,12 @@ from typing import Any, Callable
 
 from ..models import PlateEvent, utcnow
 from .mapping import PayloadMapper
+from .rawlog import RawLogMixin
 
 log = logging.getLogger("source.mqtt")
 
 
-class MqttSource:
+class MqttSource(RawLogMixin):
     def __init__(
         self,
         settings: dict[str, Any],
@@ -39,12 +40,9 @@ class MqttSource:
         self.cfg = settings
         self.mapper = PayloadMapper(settings, registry)
         self.on_event = on_event
-        self.log_raw = source_settings.get("log_raw", True)
-        self.raw_path = Path(source_settings.get(
-            "raw_log_path", "data/raw_events.jsonl"))
+        self._setup_raw_log(source_settings)
         self._client = None
         self._thread: threading.Thread | None = None
-        self._raw_lock = threading.Lock()
         self.connected = False
         self.last_message: datetime | None = None
         self.message_count = 0

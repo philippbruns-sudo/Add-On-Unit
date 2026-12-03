@@ -31,11 +31,12 @@ from typing import Any, Callable
 
 from ..models import PlateEvent, utcnow
 from .mapping import PayloadMapper
+from .rawlog import RawLogMixin
 
 log = logging.getLogger("source.http")
 
 
-class HttpSource:
+class HttpSource(RawLogMixin):
     """Passive Quelle: Der Webserver reicht eingehende POSTs hier herein."""
 
     def __init__(
@@ -49,10 +50,7 @@ class HttpSource:
         self.mapper = PayloadMapper(settings, registry)
         self.on_event = on_event
         self.token = str(source_settings.get("http_token") or "")
-        self.log_raw = source_settings.get("log_raw", True)
-        self.raw_path = Path(source_settings.get(
-            "raw_log_path", "data/raw_events.jsonl"))
-        self._raw_lock = threading.Lock()
+        self._setup_raw_log(source_settings)
 
         self.message_count = 0
         self.parse_failures = 0
@@ -104,19 +102,6 @@ class HttpSource:
                 log.exception("Fehler beim Verarbeiten eines Ereignisses")
 
         return {"received": len(events), "accepted": accepted}
-
-    def _write_raw(self, source: str, payload: Any) -> None:
-        if not self.log_raw:
-            return
-        try:
-            self.raw_path.parent.mkdir(parents=True, exist_ok=True)
-            line = json.dumps({"received": utcnow().isoformat(),
-                               "source": source, "payload": payload},
-                              ensure_ascii=False)
-            with self._raw_lock, self.raw_path.open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-        except Exception:  # noqa: BLE001
-            log.debug("Rohdaten nicht schreibbar", exc_info=True)
 
     def status(self) -> dict[str, Any]:
         return {

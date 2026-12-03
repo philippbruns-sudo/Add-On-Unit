@@ -78,8 +78,12 @@ source:
   # damit ueber die Whitelist das Tor oeffnen.
   http_token: ""
 
-  log_raw: true           # jede empfangene Nachricht mitschreiben
+  # Rohdatenmitschnitt: schreibt jede empfangene Kameranachricht als Zeile
+  # mit. Nur zum Anlernen einer neuen Kamera einschalten - im Dauerbetrieb
+  # ist das reiner Schreibverschleiss auf der SD-Karte. Danach wieder aus.
+  log_raw: false
   raw_log_path: data/raw_events.jsonl
+  max_raw_log_mb: 5       # darueber wird rotiert, falls doch eingeschaltet
 
 mqtt:
   host: 127.0.0.1         # lokaler Mosquitto auf dem Pi

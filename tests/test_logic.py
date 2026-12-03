@@ -811,10 +811,18 @@ class TestVersion(unittest.TestCase):
         store.close()
 
     def test_healthz_reports_version(self):
-        app = (Path(__file__).resolve().parents[1]
-               / "addonunit/web/app.py").read_text()
-        health = app[app.index('def healthz'):]
-        self.assertIn("__version__", health[:400])
+        # Nicht am Quelltext pruefen, sondern an der Antwort - sonst bricht
+        # der Test, sobald jemand einen Kommentar in die Funktion schreibt.
+        import tempfile
+        from addonunit import __version__
+        from addonunit.web.app import create_app
+        from ampel_shim import build
+        ctrl, store = build(tempfile.mkdtemp())
+        ctrl.config["web"]["auth_enabled"] = False
+        client = create_app(ctrl, ctrl.config).test_client()
+        self.assertEqual(client.get("/healthz").get_json()["version"],
+                         __version__)
+        store.close()
 
     def test_install_script_restores_system_site_packages(self):
         """Ein frueherer venv-Aufruf ohne Schalter setzt pyvenv.cfg zurueck -
@@ -1662,3 +1670,375 @@ class TestGateDisplayMessage(unittest.TestCase):
         ctrl.handle_event(ev("AA1", Direction.IN))
         self.assertIn("EINRICHTEN", " ".join(ctrl.hardware.lines))
         store.close()
+
+
+class TestWriteLoad(unittest.TestCase):
+    """Die SD-Karte eines Kundengeraets ist nach einem Monat gestorben.
+    Hauptursache: der Zustand wurde alle 30 Sekunden geschrieben, auch wenn
+    sich nichts geaendert hatte. Diese Tests halten fest, dass unveraenderter
+    Zustand keinen Schreibvorgang mehr verursacht."""
+
+    def setUp(self):
+        import tempfile
+        from ampel_shim import build
+        self.tmp = tempfile.mkdtemp()
+        self.ctrl, self.store = build(self.tmp)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_unchanged_state_is_not_written_again(self):
+        self.ctrl._persist()
+        before = self.store.writes
+        for _ in range(20):
+            self.ctrl._persist()
+        self.assertEqual(self.store.writes, before,
+                         "unveraenderter Zustand darf nicht geschrieben werden")
+
+    def test_real_change_is_written(self):
+        self.ctrl._persist()
+        before = self.store.writes
+        self.ctrl.set_occupancy(7)
+        self.ctrl._persist()
+        self.assertGreater(self.store.writes, before)
+
+    def test_tick_loop_has_no_unconditional_interval(self):
+        # Ein zeitgesteuertes Schreiben ohne Aenderungspruefung waere ein
+        # Rueckfall in genau den Fehler, der die Karte gekostet hat.
+        source = Path(__file__).resolve().parents[1] / "addonunit/controller.py"
+        text = source.read_text(encoding="utf-8")
+        loop = text.split("def _tick_loop")[1].split("def _update_fan")[0]
+        self.assertNotIn("_last_save > 30", loop)
+
+    def test_counter_and_timestamp_are_reported(self):
+        self.ctrl.set_occupancy(3)
+        self.ctrl._persist()
+        self.assertGreater(self.store.writes, 0)
+        self.assertIsNotNone(self.store.last_write)
+
+    def test_a_quiet_day_costs_almost_nothing(self):
+        # 24 Stunden Leerlauf, einmal pro Sekunde geprueft: kein Schreibvorgang.
+        self.ctrl._persist()
+        before = self.store.writes
+        for _ in range(86400):
+            self.ctrl._persist()
+        self.assertEqual(self.store.writes, before)
+
+
+class TestWriteFailureIsLoud(unittest.TestCase):
+    """Read-only-Dateisystem ist der Vorbote einer sterbenden Karte. Das Geraet
+    muss das melden, nicht verschlucken."""
+
+    def setUp(self):
+        import tempfile
+        from ampel_shim import build
+        self.tmp = tempfile.mkdtemp()
+        self.ctrl, self.store = build(self.tmp)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _break_writing(self):
+        """Simuliert ein read-only gemountetes Dateisystem.
+
+        sqlite3.Connection laesst sich nicht direkt veraendern, deshalb ein
+        Stellvertreter, der alles durchlaesst und nur beim Schreiben wirft -
+        genau wie SQLite auf einer sterbenden Karte.
+        """
+        import sqlite3
+
+        class ReadOnlyConnection:
+            def __init__(self, real):
+                self._real = real
+
+            def commit(self):
+                raise sqlite3.OperationalError(
+                    "attempt to write a readonly database")
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        self._real_conn = self.store._conn
+        self.store._conn = ReadOnlyConnection(self._real_conn)
+
+    def _repair_writing(self):
+        self.store._conn = self._real_conn
+
+    def test_failure_is_recorded_not_swallowed(self):
+        self._break_writing()
+        self.ctrl.set_occupancy(5)
+        self.ctrl._persist()
+        self.assertTrue(self.store.write_error,
+                        "Schreibfehler muss im Store hinterlegt sein")
+        self.assertGreater(self.store.write_errors, 0)
+
+    def test_failure_does_not_crash_the_controller(self):
+        self._break_writing()
+        self.ctrl.set_occupancy(5)
+        self.ctrl._persist()          # darf nicht werfen
+        self.assertEqual(self.ctrl.occupancy.occupancy, 5)
+
+    def test_failure_reaches_the_display(self):
+        self._break_writing()
+        self.ctrl.set_occupancy(5)
+        self.ctrl._persist()
+        self.ctrl._apply_outputs()
+        self.assertIn("SPEICHER", " ".join(self.ctrl.hardware.lines).upper())
+
+    def test_failure_is_in_the_state_for_the_frontend(self):
+        self._break_writing()
+        self.ctrl.set_occupancy(5)
+        self.ctrl._persist()
+        state = self.ctrl.state()
+        self.assertTrue(state["storage"]["write_error"])
+
+    def test_healthy_store_reports_no_error(self):
+        self.ctrl.set_occupancy(2)
+        self.ctrl._persist()
+        self.assertEqual(self.store.write_error, "")
+        self.assertFalse(self.ctrl.state()["storage"]["write_error"])
+
+    def test_a_failed_write_is_retried_after_recovery(self):
+        self._break_writing()
+        self.ctrl.set_occupancy(5)
+        self.ctrl._persist()
+        self._repair_writing()
+        self.ctrl._persist()
+        self.assertEqual(self.store.write_error, "")
+        self.assertEqual(self.store.load_state("occupancy")["unknown"], 5)
+
+
+class TestStorageCleanup(unittest.TestCase):
+    """Kennzeichen sind personenbezogen und auf einer SD-Karte zugleich
+    Schreiblast. Beides begrenzt dieselbe Aufraeumroutine - die vorher nur
+    beim Programmstart lief und auf einem monatelang laufenden Geraet damit
+    nie."""
+
+    def setUp(self):
+        import tempfile
+        from ampel_shim import build
+        self.tmp = tempfile.mkdtemp()
+        self.ctrl, self.store = build(self.tmp)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_plate_is_cleared_after_the_car_left(self):
+        self.ctrl.handle_event(ev("XX-A 100", Direction.IN))
+        self.ctrl.handle_event(ev("XX-A 100", Direction.OUT, 600))
+        self.store.anonymise_departed()
+        plates = [e["plate"] for e in self.store.recent_events(20)]
+        self.assertNotIn("XXA100", plates)
+
+    def test_plate_of_a_parked_car_is_kept(self):
+        # Solange das Auto drinsteht, braucht die Zaehllogik das Kennzeichen.
+        self.ctrl.handle_event(ev("XX-B 200", Direction.IN))
+        self.store.anonymise_departed()
+        plates = [e["plate"] for e in self.store.recent_events(20)]
+        self.assertIn("XXB200", plates)
+
+    def test_hard_limit_after_48_hours(self):
+        self.ctrl.handle_event(ev("XX-C 300", Direction.IN, -3 * 24 * 3600))
+        removed = self.store.purge_personal_data(retention_hours=48)
+        self.assertEqual(removed, 1)
+        plates = [e["plate"] for e in self.store.recent_events(20)]
+        self.assertNotIn("XXC300", plates)
+
+    def test_fresh_event_survives_the_hard_limit(self):
+        self.ctrl.handle_event(ev("XX-D 400", Direction.IN))
+        self.store.purge_personal_data(retention_hours=48)
+        plates = [e["plate"] for e in self.store.recent_events(20)]
+        self.assertIn("XXD400", plates)
+
+    def test_event_log_is_capped(self):
+        for i in range(60):
+            self.ctrl.handle_event(ev("XX-E %03d" % i, Direction.IN, i))
+        removed = self.store.trim_events(20)
+        self.assertEqual(removed, 40)
+        self.assertEqual(len(self.store.recent_events(1000)), 20)
+
+    def test_trimming_keeps_the_newest(self):
+        for i in range(30):
+            self.ctrl.handle_event(ev("XX-F %03d" % i, Direction.IN, i))
+        self.store.trim_events(5)
+        kept = self.store.recent_events(10)
+        self.assertEqual(len(kept), 5)
+        self.assertIn("XXF029", [e["plate"] for e in kept])
+
+    def test_day_counters_survive_trimming(self):
+        for i in range(30):
+            self.ctrl.handle_event(ev("XX-G %03d" % i, Direction.IN, i))
+        before = self.store.today()["entered"]
+        self.store.trim_events(5)
+        self.assertEqual(self.store.today()["entered"], before)
+
+    def test_cleanup_without_work_writes_nothing(self):
+        # Alle 15 Minuten aufraeumen darf nicht selbst zur Schreiblast werden.
+        self.ctrl._cleanup_storage()
+        before = self.store.writes
+        for _ in range(10):
+            self.ctrl._cleanup_storage()
+        self.assertEqual(self.store.writes, before)
+
+    def test_cleanup_runs_in_the_tick_loop(self):
+        source = Path(__file__).resolve().parents[1] / "addonunit/controller.py"
+        loop = source.read_text(encoding="utf-8").split(
+            "def _tick_loop")[1].split("def _update_fan")[0]
+        self.assertIn("_cleanup_storage", loop)
+
+    def test_defaults_are_set(self):
+        from addonunit import config as cfgmod
+        storage = cfgmod.load(None)["storage"]
+        self.assertEqual(storage["retention_hours"], 48)
+        self.assertTrue(storage["clear_plate_after_exit"])
+        self.assertGreater(storage["max_events"], 0)
+
+
+class TestRawLog(unittest.TestCase):
+    """Der Rohdatenmitschnitt ist ein Einrichtungswerkzeug. Ab Werk aus, und
+    falls eingeschaltet vergessen, begrenzt."""
+
+    def _source(self, tmp, **over):
+        from addonunit import config as cfgmod
+        from addonunit.sources.http import HttpSource
+        cfg = cfgmod.load(None)
+        src = dict(cfg["source"])
+        src["raw_log_path"] = tmp + "/raw.jsonl"
+        src.update(over)
+        return HttpSource(cfg, src, lambda e: None)
+
+    def test_raw_log_is_off_by_default(self):
+        from addonunit import config as cfgmod
+        self.assertFalse(cfgmod.load(None)["source"]["log_raw"])
+
+    def test_example_config_does_not_enable_it(self):
+        text = (Path(__file__).resolve().parents[1]
+                / "config.example.yaml").read_text(encoding="utf-8")
+        enabled = [ln for ln in text.splitlines()
+                   if ln.strip().startswith("log_raw:")
+                   and "true" in ln.split("#")[0].lower()]
+        self.assertEqual(enabled, [], "log_raw darf in der Vorlage nicht an sein")
+
+    def test_nothing_is_written_when_off(self):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        src = self._source(tmp, log_raw=False)
+        src._write_raw("test", {"a": 1})
+        self.assertFalse(Path(tmp + "/raw.jsonl").exists())
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_rotation_at_the_limit(self):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        src = self._source(tmp, log_raw=True, max_raw_log_mb=0.001)
+        for _ in range(200):
+            src._write_raw("test", {"payload": "x" * 100})
+        self.assertTrue(src.rotate_raw_log())
+        self.assertTrue(Path(tmp + "/raw.jsonl.1").exists())
+        self.assertLess(Path(tmp + "/raw.jsonl.1").stat().st_size, 1048576)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_rotation_below_the_limit_does_nothing(self):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        src = self._source(tmp, log_raw=True, max_raw_log_mb=5)
+        src._write_raw("test", {"a": 1})
+        self.assertFalse(src.rotate_raw_log())
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_only_one_backup_is_kept(self):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        src = self._source(tmp, log_raw=True, max_raw_log_mb=0.001)
+        for _ in range(3):
+            for _ in range(200):
+                src._write_raw("test", {"payload": "x" * 100})
+            src.rotate_raw_log()
+        files = sorted(p.name for p in Path(tmp).glob("raw.jsonl*"))
+        self.assertLessEqual(len(files), 2, "mehr als eine Sicherung")
+        self.assertNotIn("raw.jsonl.2", files)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_mqtt_source_can_write_raw_data(self):
+        # Vorher rief die MQTT-Quelle einen Schreiber auf, den sie nicht
+        # besass - jedes Ereignis endete im AttributeError.
+        import tempfile
+        from addonunit import config as cfgmod
+        from addonunit.sources.mqtt import MqttSource
+        tmp = tempfile.mkdtemp()
+        cfg = cfgmod.load(None)
+        src = dict(cfg["source"])
+        src["log_raw"] = True
+        src["raw_log_path"] = tmp + "/raw.jsonl"
+        source = MqttSource(cfg, src, lambda e: None)
+        source._write_raw("anpr/test", {"plate": "XX-H 500"})
+        self.assertTrue(Path(tmp + "/raw.jsonl").exists())
+        self.assertTrue(callable(source.rotate_raw_log))
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestHealthEndpoint(unittest.TestCase):
+    """/healthz soll eine sterbende Karte verraten. "ok" allein hat beim
+    Kundengeraet eine Woche lang nichts gemeldet, obwohl nichts mehr
+    gespeichert wurde."""
+
+    def setUp(self):
+        import tempfile
+        from ampel_shim import build
+        from addonunit.web.app import create_app
+        self.tmp = tempfile.mkdtemp()
+        self.ctrl, self.store = build(self.tmp)
+        self.ctrl.config["web"]["auth_enabled"] = False
+        app = create_app(self.ctrl, self.ctrl.config)
+        app.config["TESTING"] = True
+        self.client = app.test_client()
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_healthy_device_reports_ok(self):
+        data = self.client.get("/healthz").get_json()
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["problems"], [])
+
+    def test_last_write_is_reported(self):
+        self.ctrl.set_occupancy(4)
+        self.ctrl._persist()
+        data = self.client.get("/healthz").get_json()
+        self.assertIsNotNone(data["storage"]["last_write"])
+        self.assertGreater(data["storage"]["writes"], 0)
+
+    def test_free_space_is_reported(self):
+        data = self.client.get("/healthz").get_json()
+        self.assertIsNotNone(data["storage"]["free_mb"])
+
+    def test_last_event_field_exists(self):
+        self.assertIn("last_event", self.client.get("/healthz").get_json())
+
+    def test_write_error_turns_status_red(self):
+        self.store.write_error = "attempt to write a readonly database"
+        response = self.client.get("/healthz")
+        self.assertEqual(response.status_code, 503)
+        data = response.get_json()
+        self.assertEqual(data["status"], "fehler")
+        self.assertIn("speicher", data["problems"])
+
+    def test_mock_fallback_turns_status_red(self):
+        self.ctrl.hardware_fallback = "lgpio fehlt"
+        self.assertIn("hardware",
+                      self.client.get("/healthz").get_json()["problems"])
+
+    def test_storage_is_part_of_the_state(self):
+        state = self.ctrl.state()
+        for key in ("writes", "last_write", "write_error", "free_mb"):
+            self.assertIn(key, state["storage"])
+
+    def test_frontend_shows_the_write_error(self):
+        html = (Path(__file__).resolve().parents[1]
+                / "addonunit/web/static/index.html").read_text(encoding="utf-8")
+        self.assertIn('id="store-note"', html)
+        self.assertIn("write_error", html)
