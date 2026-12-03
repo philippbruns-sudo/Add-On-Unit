@@ -142,6 +142,8 @@ class MqttSource(RawLogMixin):
             "parse_failures": self.parse_failures,
             "last_message": self.last_message.isoformat()
             if self.last_message else None,
+            "last_problem": self.mapper.last_problem,
+            "last_keys": list(self.mapper.last_keys),
         }
 
 

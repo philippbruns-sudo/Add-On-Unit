@@ -114,4 +114,9 @@ class HttpSource(RawLogMixin):
             "rejected": self.rejected,
             "last_message": self.last_message.isoformat()
             if self.last_message else None,
+            # Warum die letzte Nutzlast nicht verwertbar war, und was
+            # stattdessen drinstand. Ohne das sieht eine falsche
+            # Feldzuordnung aus wie ein Netzwerkproblem.
+            "last_problem": self.mapper.last_problem,
+            "last_keys": list(self.mapper.last_keys),
         }

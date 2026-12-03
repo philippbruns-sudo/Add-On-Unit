@@ -192,6 +192,10 @@ class TestMqttParsing(unittest.TestCase):
         from addonunit.config import DEFAULTS
         from addonunit.sources.mqtt import MqttSource
         cfg = dict(DEFAULTS["mqtt"])
+        # Hier wird das allgemeine Parsen geprueft, nicht die Arvoo-Vorgabe:
+        # deshalb die schlichten Pfade, passend zu den Nutzlasten unten.
+        cfg.update(plate_path="plate", direction_path="direction",
+                   mac_path="mac", confidence_path="confidence")
         cfg.update(overrides)
         return MqttSource(cfg, {"log_raw": False}, lambda e: None)
 
@@ -948,6 +952,10 @@ class TestTopicDirection(unittest.TestCase):
         from addonunit.config import DEFAULTS
         from addonunit.sources.mqtt import MqttSource
         cfg = dict(DEFAULTS["mqtt"])
+        # Hier wird das allgemeine Parsen geprueft, nicht die Arvoo-Vorgabe:
+        # deshalb die schlichten Pfade, passend zu den Nutzlasten unten.
+        cfg.update(plate_path="plate", direction_path="direction",
+                   mac_path="mac", confidence_path="confidence")
         cfg.update(overrides)
         return MqttSource(cfg, {"log_raw": False}, lambda e: None)
 
@@ -1122,7 +1130,10 @@ class TestCameraDirectionWins(unittest.TestCase):
         self.store = Store(tempfile.mkdtemp() + "/c.db")
         self.reg = CameraRegistry(self.store)
         cfg = dict(DEFAULTS["mqtt"])
-        cfg.update(mac_path="device.mac", topic_direction={"einfahrt": "in"})
+        # Allgemeine Nutzlast, nicht Arvoo - Pfade passend zu _msg() unten.
+        cfg.update(mac_path="device.mac", plate_path="plate",
+                   direction_path="direction",
+                   topic_direction={"einfahrt": "in"})
         self.mapper = PayloadMapper(cfg, self.reg)
 
     def tearDown(self):
@@ -2094,3 +2105,118 @@ class TestUpdateScript(unittest.TestCase):
         # git log OLD..NEW ist bei gleichem Stand leer - kein Grund, es
         # trotzdem aufzurufen und einen leeren Block zu drucken.
         self.assertIn('if [[ "$OLD" != "$NEW" ]]', self.script)
+
+
+class TestUnparsedPayloadIsVisible(unittest.TestCase):
+    """Beim zweiten Geraet kam alles an, nur passten die Feldpfade nicht zur
+    Arvoo-Firmware. parse() sucht das Kennzeichen zuerst und brach ab, bevor
+    es die MAC ansah - die Kamera registrierte sich also nie. Fuer den
+    Monteur sah das aus wie 'nichts kommt an'. Dasselbe Muster wie die stille
+    SD-Karte: das Geraet weiss es, sagt es aber nicht."""
+
+    ARVOO = {
+        "camera": {"serial": "aa:bb:cc:dd:ee:01"},
+        "object": {"licensePlate": {"textNormalized": "XX-T 123",
+                                    "confidence": 906}},
+        "velocity": {"direction": "S"},
+    }
+
+    def setUp(self):
+        import tempfile
+        from ampel_shim import build
+        self.tmp = tempfile.mkdtemp()
+        self.ctrl, self.store = build(self.tmp)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _mapper(self, **over):
+        from addonunit import config as cfgmod
+        from addonunit.sources.mapping import PayloadMapper
+        cfg = dict(cfgmod.load(None)["mqtt"])
+        cfg.update(over)
+        return PayloadMapper(cfg, self.ctrl.cameras)
+
+    def test_camera_registers_even_when_the_plate_path_is_wrong(self):
+        # Entscheidend: die Kamera muss sichtbar werden, auch wenn das
+        # Kennzeichen nicht gefunden wird. Sonst sucht man im Netzwerk,
+        # waehrend es eine Konfigurationssache ist.
+        mapper = self._mapper(plate_path="gibtsnicht",
+                              mac_path="camera.serial")
+        self.assertIsNone(mapper.parse(self.ARVOO))
+        macs = [c.mac for c in self.store.list_cameras()]
+        self.assertEqual(len(macs), 1, "Kamera muss registriert sein")
+
+    def test_reason_is_reported(self):
+        mapper = self._mapper(plate_path="gibtsnicht",
+                              mac_path="camera.serial")
+        mapper.parse(self.ARVOO)
+        self.assertIn("gibtsnicht", mapper.last_problem)
+
+    def test_available_keys_are_offered(self):
+        # Die vorhandenen Schluessel sind der Hinweis, der die Suche beendet.
+        mapper = self._mapper(plate_path="gibtsnicht",
+                              mac_path="camera.serial")
+        mapper.parse(self.ARVOO)
+        self.assertIn("object", " ".join(mapper.last_keys))
+
+    def test_arvoo_payload_works_with_the_defaults(self):
+        # Das Geraet wird ausschliesslich mit Arvoo-Kameras gebaut, also
+        # muessen die Vorgaben dazu passen.
+        mapper = self._mapper()
+        camera = self.ctrl.cameras
+        mapper.parse(self.ARVOO)              # registriert die Kamera
+        cam = self.store.list_cameras()[0]
+        self.store.update_camera(cam.id, direction="in")
+        camera.invalidate()
+        event = mapper.parse(self.ARVOO)
+        self.assertIsNotNone(event, "Arvoo-JSON muss ohne Umbau passen")
+        self.assertEqual(event.plate, "XXT123")
+
+    def test_confidence_is_read_from_the_arvoo_path(self):
+        mapper = self._mapper()
+        mapper.parse(self.ARVOO)
+        cam = self.store.list_cameras()[0]
+        self.store.update_camera(cam.id, direction="in")
+        self.ctrl.cameras.invalidate()
+        event = mapper.parse(self.ARVOO)
+        self.assertAlmostEqual(event.confidence, 0.906, places=3)
+
+    def test_problem_is_cleared_after_a_good_event(self):
+        mapper = self._mapper(mac_path="camera.serial")
+        mapper.parse({"nonsense": 1})
+        self.assertTrue(mapper.last_problem)
+        mapper.parse(self.ARVOO)
+        cam = self.store.list_cameras()[0]
+        self.store.update_camera(cam.id, direction="in")
+        self.ctrl.cameras.invalidate()
+        mapper.parse(self.ARVOO)
+        self.assertEqual(mapper.last_problem, "")
+
+    def test_source_status_carries_the_problem(self):
+        import tempfile
+        from addonunit import config as cfgmod
+        from addonunit.sources.http import HttpSource
+        cfg = cfgmod.load(None)
+        cfg["mqtt"]["plate_path"] = "gibtsnicht"
+        src = HttpSource(cfg["mqtt"], cfg["source"],
+                         self.ctrl.handle_event, registry=self.ctrl.cameras)
+        src.handle(self.ARVOO, source="/api/lpr/einfahrt")
+        status = src.status()
+        self.assertIn("gibtsnicht", status["last_problem"])
+        self.assertTrue(status["last_keys"])
+
+    def test_frontend_shows_the_parse_problem(self):
+        html = (Path(__file__).resolve().parents[1]
+                / "addonunit/web/static/index.html").read_text(encoding="utf-8")
+        self.assertIn("last_problem", html)
+        self.assertIn('id="parse-note"', html)
+
+    def test_example_config_has_arvoo_active(self):
+        text = (Path(__file__).resolve().parents[1]
+                / "config.example.yaml").read_text(encoding="utf-8")
+        active = [ln.strip() for ln in text.splitlines()
+                  if ln.strip().startswith("plate_path:")]
+        self.assertEqual(len(active), 1, "genau eine aktive plate_path-Zeile")
+        self.assertIn("licensePlate", active[0])

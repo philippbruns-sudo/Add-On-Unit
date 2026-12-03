@@ -194,6 +194,7 @@ tbody tr:hover{background:#fafbfc}
     <div class="banner-msg" id="sim-note" style="margin-bottom:14px"></div>
     <div class="banner-msg" id="hw-note" style="margin-bottom:14px"></div>
     <div class="banner-msg" id="store-note" style="margin-bottom:14px"></div>
+    <div class="banner-msg" id="parse-note" style="margin-bottom:14px"></div>
     <div class="banner-msg" id="restart-note" style="margin-bottom:14px"></div>
 
     <!-- ============ EINFAHRTKONTROLLE ============ -->
@@ -821,6 +822,17 @@ function paint(s){
     stn.innerHTML="⚠ <b>Nur noch "+st.free_mb+" MB frei.</b> Protokoll über "+
       "„Protokoll zurücksetzen\" leeren oder Karte prüfen.";}
   else stn.className="banner-msg";
+  // Daten kommen an, werden aber nicht verstanden. Das sah bisher aus wie
+  // "nichts kommt an" — man sucht im Netzwerk, obwohl es die Feldzuordnung ist.
+  const pn=$("#parse-note");
+  const src=s.source||{};
+  if(src.last_problem){pn.className="banner-msg err";
+    let txt="⚠ <b>Kameradaten kommen an, sind aber nicht verwertbar.</b><br>"+
+      src.last_problem;
+    if(src.last_keys&&src.last_keys.length)
+      txt+="<br>Vorhandene Felder: <code>"+src.last_keys.join("</code> <code>")+"</code>";
+    pn.innerHTML=txt;}
+  else pn.className="banner-msg";
   const rr=s.restart_required||[];
   const rnote=$("#restart-note");
   if(rr.length){rnote.className="banner-msg err";

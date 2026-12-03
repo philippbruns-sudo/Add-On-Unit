@@ -99,18 +99,22 @@ mqtt:
   # Kamera das Ereignis wirklich aufbaut, und die Pfade hier anpassen.
   # Punktnotation, Listenindex als Zahl:  results.0.plate
   # ---------------------------------------------------------------------
-  # --- Fuer Arvoo/SmartSys-Kameras ---
-  # plate_path: "object.licensePlate.textNormalized"
-  # confidence_path: "object.licensePlate.confidence"
-  # direction_path: ""      # Arvoo hat kein Ein-/Ausfahrtsfeld
-  plate_path: "plate"
-  direction_path: "direction"
+  # --- Vorgabe: Arvoo/SmartSys ---
+  # So wird das Geraet gebaut. Fuer eine andere Kamera ein Fahrzeug
+  # durchfahren lassen, source.log_raw kurz auf true setzen und in
+  # data/raw_events.jsonl nachsehen, wie sie das Ereignis aufbaut. Passt der
+  # Pfad nicht, steht der Grund samt vorhandener Schluessel im Log und als
+  # rotes Band in der Oberflaeche - nicht im Netzwerk suchen.
+  plate_path: "object.licensePlate.textNormalized"
+  confidence_path: "object.licensePlate.confidence"
+  direction_path: ""        # Arvoo hat kein Ein-/Ausfahrtsfeld
   timestamp_path: "timestamp"
   camera_path: "camera"
   # Pfad zur MAC-Adresse. Ueber sie wird die Kamera erkannt und ihrer Richtung
   # zugeordnet - gepflegt wird das in der Oberflaeche unter "Kameras", nicht
-  # hier. Unbekannte Kameras legen sich beim ersten Ereignis selbst an.
-  mac_path: "mac"
+  # hier. Unbekannte Kameras legen sich beim ersten Ereignis selbst an -
+  # auch dann, wenn die uebrigen Pfade noch nicht passen.
+  mac_path: "camera.serial"      # Arvoo liefert die MAC als Seriennummer
 
   # Bewegungsrichtung relativ zur Kamera. Arvoo meldet unter
   # velocity.direction "S" (Fahrzeug faehrt auf die Kamera zu) oder "N"
@@ -119,7 +123,6 @@ mqtt:
   motion_path: "velocity.direction"
   motion_toward: ["S", "toward", "approaching", "forward"]
   motion_away:   ["N", "away", "departing", "reverse"]
-  confidence_path: "confidence"
 
   # Feste Richtung je Kamera-Topic. Hat Vorrang vor dem Richtungsfeld.
   # Bei getrennten Kameras fuer Ein- und Ausfahrt die verlaesslichere

@@ -97,14 +97,22 @@ DEFAULTS: dict[str, Any] = {
         "client_id": "addonunit",
         "keepalive": 60,
         # Pfade in das JSON der Kamera. Punktnotation, Listenindex als Zahl.
-        # Nach dem ersten Lauf in data/raw_events.jsonl nachsehen und anpassen.
-        "plate_path": "plate",
-        "direction_path": "direction",
+        #
+        # Vorgabe ist Arvoo/SmartSys, weil das Geraet ausschliesslich damit
+        # gebaut wird. Vorher standen hier geratene Allerweltspfade ("plate",
+        # "mac") und die Arvoo-Pfade nur als Kommentar - ein neu
+        # eingerichtetes Geraet empfing damit alles und verstand nichts,
+        # ohne dass es irgendwo sichtbar wurde. Fuer eine andere Kamera die
+        # Pfade in der config.yaml der Anlage ueberschreiben.
+        "plate_path": "object.licensePlate.textNormalized",
+        "confidence_path": "object.licensePlate.confidence",
+        "direction_path": "",          # Arvoo hat kein Ein-/Ausfahrtsfeld
         "timestamp_path": "timestamp",
         "camera_path": "camera",
         # Pfad zur MAC-Adresse. Ueber sie wird die Kamera identifiziert und
-        # ihrer Richtung zugeordnet - siehe Kameraverwaltung in der Oberflaeche.
-        "mac_path": "mac",
+        # ihrer Richtung zugeordnet - siehe Kameraverwaltung in der
+        # Oberflaeche. Arvoo liefert sie als camera.serial.
+        "mac_path": "camera.serial",
         # Bewegungsrichtung relativ zur Kamera. Arvoo liefert unter
         # velocity.direction "S" (Fahrzeug faehrt auf die Kamera zu) oder "N"
         # (faehrt weg). Was das fuer die Zaehlung bedeutet, haengt an der
@@ -112,7 +120,6 @@ DEFAULTS: dict[str, Any] = {
         "motion_path": "velocity.direction",
         "motion_toward": ["S", "toward", "approaching", "forward"],
         "motion_away": ["N", "away", "departing", "reverse"],
-        "confidence_path": "confidence",
         # Feste Richtung je Topic. Ueberschreibt das Richtungsfeld der Kamera.
         # Bei getrennten Kameras fuer Ein- und Ausfahrt ist das die
         # verlaesslichere Zuordnung: Jede Kamera meldet ihre Richtung relativ
