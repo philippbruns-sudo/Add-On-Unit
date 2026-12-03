@@ -99,22 +99,35 @@ mqtt:
   # Kamera das Ereignis wirklich aufbaut, und die Pfade hier anpassen.
   # Punktnotation, Listenindex als Zahl:  results.0.plate
   # ---------------------------------------------------------------------
-  # --- Vorgabe: Arvoo/SmartSys ---
-  # So wird das Geraet gebaut. Fuer eine andere Kamera ein Fahrzeug
-  # durchfahren lassen, source.log_raw kurz auf true setzen und in
-  # data/raw_events.jsonl nachsehen, wie sie das Ereignis aufbaut. Passt der
-  # Pfad nicht, steht der Grund samt vorhandener Schluessel im Log und als
-  # rotes Band in der Oberflaeche - nicht im Netzwerk suchen.
-  plate_path: "object.licensePlate.textNormalized"
-  confidence_path: "object.licensePlate.confidence"
-  direction_path: ""        # Arvoo hat kein Ein-/Ausfahrtsfeld
-  timestamp_path: "timestamp"
-  camera_path: "camera"
-  # Pfad zur MAC-Adresse. Ueber sie wird die Kamera erkannt und ihrer Richtung
-  # zugeordnet - gepflegt wird das in der Oberflaeche unter "Kameras", nicht
-  # hier. Unbekannte Kameras legen sich beim ersten Ereignis selbst an -
-  # auch dann, wenn die uebrigen Pfade noch nicht passen.
-  mac_path: "camera.serial"      # Arvoo liefert die MAC als Seriennummer
+  # --- Feldzuordnung: steht bewusst NICHT hier ---
+  #
+  # Die Vorgabe aus addonunit/config.py gilt und passt zu Arvoo/SmartSys, mit
+  # denen das Geraet gebaut wird:
+  #
+  #   plate_path:      object.licensePlate.textNormalized
+  #   confidence_path: object.licensePlate.confidence
+  #   mac_path:        camera.serial
+  #   direction_path:  ""   (Arvoo hat kein Ein-/Ausfahrtsfeld)
+  #
+  # Ausgeschrieben waeren die Zeilen eine Falle: eine Zeile in dieser Datei
+  # ueberstimmt den Code fuer immer. Genau so lief ein Geraet mit den alten
+  # geratenen Pfaden ("plate", "mac") weiter, obwohl der Code es langst besser
+  # wusste - und ein Update konnte daran nichts aendern.
+  #
+  # Nur fuer eine ANDERE Kamera hier eintragen und auskommentieren aufheben:
+  # ein Fahrzeug durchfahren lassen, source.log_raw kurz auf true setzen, in
+  # data/raw_events.jsonl nachsehen, wie sie das Ereignis aufbaut. Passt ein
+  # Pfad nicht, steht der Grund samt vorhandener Felder im Log und als rotes
+  # Band in der Oberflaeche - nicht im Netzwerk suchen.
+  #
+  # plate_path: "..."
+  # confidence_path: "..."
+  # mac_path: "..."
+  #
+  # Die Kamera wird ueber die MAC erkannt und ihrer Richtung zugeordnet -
+  # gepflegt wird das in der Oberflaeche unter "Kameras", nicht hier.
+  # Unbekannte Kameras legen sich beim ersten Ereignis selbst an, auch wenn
+  # die uebrigen Pfade noch nicht passen.
 
   # Bewegungsrichtung relativ zur Kamera. Arvoo meldet unter
   # velocity.direction "S" (Fahrzeug faehrt auf die Kamera zu) oder "N"

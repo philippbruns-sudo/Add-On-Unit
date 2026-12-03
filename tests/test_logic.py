@@ -2213,10 +2213,30 @@ class TestUnparsedPayloadIsVisible(unittest.TestCase):
         self.assertIn("last_problem", html)
         self.assertIn('id="parse-note"', html)
 
-    def test_example_config_has_arvoo_active(self):
+    def test_example_config_does_not_freeze_the_field_paths(self):
+        """Eine ausgeschriebene Zeile in der Vorlage ueberstimmt den Code fuer
+        immer: install.sh kopiert die Vorlage einmal nach config.yaml und
+        fasst sie danach nie wieder an. So lief ein Geraet mit den alten
+        geratenen Pfaden weiter, obwohl der Code es besser wusste - und kein
+        Update konnte das heilen. Die Pfade gehoeren deshalb in den Code."""
         text = (Path(__file__).resolve().parents[1]
                 / "config.example.yaml").read_text(encoding="utf-8")
-        active = [ln.strip() for ln in text.splitlines()
-                  if ln.strip().startswith("plate_path:")]
-        self.assertEqual(len(active), 1, "genau eine aktive plate_path-Zeile")
-        self.assertIn("licensePlate", active[0])
+        for key in ("plate_path", "mac_path", "confidence_path"):
+            active = [ln for ln in text.splitlines()
+                      if ln.strip().startswith(key + ":")]
+            self.assertEqual(active, [],
+                             f"{key} darf in der Vorlage nicht gesetzt sein")
+
+    def test_defaults_are_arvoo(self):
+        from addonunit import config as cfgmod
+        mqtt = cfgmod.load(None)["mqtt"]
+        self.assertIn("licensePlate", mqtt["plate_path"])
+        self.assertEqual(mqtt["mac_path"], "camera.serial")
+
+    def test_example_config_still_documents_the_paths(self):
+        # Auskommentiert, aber auffindbar - sonst weiss niemand mehr, dass es
+        # die Schalter gibt.
+        text = (Path(__file__).resolve().parents[1]
+                / "config.example.yaml").read_text(encoding="utf-8")
+        self.assertIn("plate_path", text)
+        self.assertIn("camera.serial", text)
