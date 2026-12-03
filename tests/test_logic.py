@@ -2042,3 +2042,55 @@ class TestHealthEndpoint(unittest.TestCase):
                 / "addonunit/web/static/index.html").read_text(encoding="utf-8")
         self.assertIn('id="store-note"', html)
         self.assertIn("write_error", html)
+
+
+class TestUpdateScript(unittest.TestCase):
+    """Beim Einrichten des zweiten Geraets lief update.sh in /opt/addonunit
+    und meldete nur 'Kein git-Klon', ohne zu sagen, was zu tun ist. Dahinter
+    lag die gefaehrlichere Falle: ein frischer Klon ist immer schon aktuell,
+    das Skript haette Erfolg gemeldet und nichts installiert."""
+
+    def setUp(self):
+        self.script = (Path(__file__).resolve().parents[1]
+                       / "deploy/update.sh").read_text(encoding="utf-8")
+
+    def test_script_is_syntactically_valid(self):
+        import subprocess
+        path = Path(__file__).resolve().parents[1] / "deploy/update.sh"
+        self.assertEqual(
+            subprocess.run(["bash", "-n", str(path)]).returncode, 0)
+
+    def test_missing_clone_names_the_way_out(self):
+        hint = self.script.split("if [[ ! -d .git ]]")[1].split("\nfi\n")[0]
+        self.assertIn("git clone", hint)
+        self.assertIn("REPO_URL", hint)
+
+    def test_repo_url_is_defined(self):
+        self.assertIn("REPO_URL=", self.script)
+        self.assertIn("Add-On-Unit", self.script)
+
+    def test_install_target_is_explained(self):
+        hint = self.script.split("if [[ ! -d .git ]]")[1].split("\nfi\n")[0]
+        self.assertIn("/opt/addonunit", hint)
+
+    def test_installed_revision_decides_not_only_the_pull(self):
+        # Der entscheidende Vergleich ist REVISION der Installation gegen
+        # HEAD des Klons - sonst bleibt alter Code auf dem Geraet.
+        self.assertIn("REVISION", self.script)
+        self.assertIn('"$INSTALLED" == "$NEW"', self.script)
+
+    def test_fresh_clone_does_not_report_success_without_installing(self):
+        block = self.script.split('if [[ "$OLD" == "$NEW" ]]')[1]
+        early_exit = block.split("\nfi\n")[0]
+        # Ein exit 0 darf nur fallen, wenn auch die Installation den Stand hat.
+        self.assertIn("INSTALLED", early_exit.split("exit 0")[0])
+
+    def test_install_is_reached_when_clone_is_current(self):
+        # Nach dem OLD==NEW-Block muss die Installation folgen, nicht enden.
+        after = self.script.split('if [[ "$OLD" == "$NEW" ]]')[1]
+        self.assertIn("install.sh", after)
+
+    def test_diff_output_is_skipped_without_changes(self):
+        # git log OLD..NEW ist bei gleichem Stand leer - kein Grund, es
+        # trotzdem aufzurufen und einen leeren Block zu drucken.
+        self.assertIn('if [[ "$OLD" != "$NEW" ]]', self.script)
