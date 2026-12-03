@@ -291,7 +291,7 @@ class Controller:
             log.info("Einrichtmodus geschlossen, Stellplaetze unveraendert")
             return
         self.occupancy.capacity = self.setup_capacity
-        self.config["site"]["capacity"] = self.setup_capacity
+        # self.config nicht selbst setzen - das macht settings.update().
         self.settings.update({"site": {"capacity": self.setup_capacity}})
         self._persist()
         log.info("Stellplaetze auf %s gesetzt", self.setup_capacity)
@@ -323,8 +323,10 @@ class Controller:
                     "Sperrschwelle")
             self.light.red_below_free = int(red_below_free)
             self.light.release_at_free = int(release_at_free)
-            self.config["lights"]["red_below_free"] = int(red_below_free)
-            self.config["lights"]["release_at_free"] = int(release_at_free)
+            self.settings.update({"lights": {
+                "red_below_free": int(red_below_free),
+                "release_at_free": int(release_at_free),
+            }})
             self._persist()
             self._apply_outputs()
             log.info("Schwellwerte: rot unter %s frei, gruen ab %s frei",
@@ -344,13 +346,13 @@ class Controller:
                 self.gate.open_on = fields["open_on"]
             if "open_for_all" in fields:
                 self.gate.open_for_all = bool(fields["open_for_all"])
-            self.config["gate"].update({
+            self.settings.update({"gate": {
                 "enabled": self.gate.enabled,
                 "pulse_seconds": self.gate.pulse_seconds,
                 "cooldown_seconds": self.gate.cooldown_seconds,
                 "open_on": self.gate.open_on,
                 "open_for_all": self.gate.open_for_all,
-            })
+            }})
             self._persist()
 
     def reset(self, scope: str) -> dict:
@@ -425,7 +427,11 @@ class Controller:
     def set_capacity(self, value: int) -> None:
         with self._lock:
             self.occupancy.capacity = max(1, int(value))
-            self.config["site"]["capacity"] = self.occupancy.capacity
+            # Ueber die Einstellungen, nicht direkt in self.config: nur so
+            # ueberlebt der Wert einen Neustart. _restore() holt die
+            # Kapazitaet bewusst aus der Konfiguration und nicht aus dem
+            # Zustandsabbild - sonst liesse sie sich nie mehr aendern.
+            self.settings.update({"site": {"capacity": self.occupancy.capacity}})
             self._persist()
             self._apply_outputs()
 

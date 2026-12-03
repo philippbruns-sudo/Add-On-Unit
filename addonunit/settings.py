@@ -29,6 +29,10 @@ from typing import Any
 
 log = logging.getLogger("settings")
 
+# Eigener Platzhalter fuer "steht nicht in den Abweichungen" - None waere
+# ein gueltiger Einstellungswert (etwa mqtt.username).
+_FEHLT = object()
+
 # Pfade, die erst nach einem Neustart wirksam werden
 NEEDS_RESTART = {
     "hardware.driver", "hardware.relay_signal", "hardware.relay_gate",
@@ -122,7 +126,13 @@ class SettingsStore:
             if not force and path not in EDITABLE:
                 rejected.append(path)
                 continue
-            if dig(self.config, path) == value:
+            # Verglichen wird gegen die gespeicherten Abweichungen, nicht
+            # gegen die laufende Konfiguration. Letzteres war eine Falle: Wer
+            # self.config vorher selbst setzte - und genau das taten die
+            # Setter im Controller - bekam hier "ist schon gleich" und die
+            # Aenderung wurde nie gespeichert. Sie galt bis zum Neustart und
+            # war dann weg, ohne eine einzige Fehlermeldung.
+            if dig(self._overrides, path, _FEHLT) == value:
                 continue
             put(self._overrides, path, value)
             put(self.config, path, value)

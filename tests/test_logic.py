@@ -2350,3 +2350,132 @@ class TestConfigMigration(unittest.TestCase):
                   / "deploy/install.sh").read_text(encoding="utf-8")
         self.assertLess(script.index('cp "$TARGET/config.example.yaml"'),
                         script.index("migrate_config.py"))
+
+
+class TestSettingsSurviveRestart(unittest.TestCase):
+    """Was vor Ort eingestellt wird, muss einen Neustart ueberleben. Die
+    Stellplatzanzahl sprang nach jedem Neustart auf den Vorlagenwert zurueck:
+    set_capacity() schrieb nur in den Speicher, und _restore() holt die
+    Kapazitaet bewusst aus der Konfiguration statt aus dem Zustandsabbild.
+    Das Tastermenue am Geraet machte es richtig, die Oberflaeche nicht -
+    zwei Wege zum selben Wert, einer davon vergesslich."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.db = self.tmp + "/r.db"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _boot(self):
+        """Geraet starten - wie beim echten Start mit frischer Konfiguration
+        aus der Datei und den vor Ort gesetzten Werten darueber."""
+        from addonunit import config as cfgmod
+        from addonunit.controller import Controller
+        from addonunit.hardware.mock import MockHardware
+        from addonunit.store import Store
+        cfg = cfgmod.load(None)
+        cfg["storage"]["database"] = self.db
+        store = Store(self.db)
+        hw = MockHardware(verbose=False)
+        hw.start()
+        ctrl = Controller(cfg, hw, store)
+        ctrl._restore()
+        return ctrl, store
+
+    def test_capacity_from_the_web_interface_survives(self):
+        ctrl, store = self._boot()
+        default = ctrl.occupancy.capacity
+        ctrl.set_capacity(45)
+        store.close()
+
+        ctrl2, store2 = self._boot()
+        self.assertNotEqual(45, default, "Testwert muss sich unterscheiden")
+        self.assertEqual(ctrl2.occupancy.capacity, 45)
+        store2.close()
+
+    def test_capacity_from_the_buttons_survives(self):
+        # Dieser Weg war schon richtig - festhalten, damit er so bleibt.
+        ctrl, store = self._boot()
+        ctrl.handle_button("both", "hold")
+        ctrl.setup_capacity = 33
+        ctrl._leave_setup(save=True)
+        store.close()
+
+        ctrl2, store2 = self._boot()
+        self.assertEqual(ctrl2.occupancy.capacity, 33)
+        store2.close()
+
+    def test_gate_settings_survive(self):
+        ctrl, store = self._boot()
+        ctrl.set_gate_settings(pulse_seconds=2.5, open_on="out",
+                               open_for_all=True)
+        store.close()
+
+        ctrl2, store2 = self._boot()
+        self.assertAlmostEqual(ctrl2.gate.pulse_seconds, 2.5)
+        self.assertEqual(ctrl2.gate.open_on, "out")
+        self.assertTrue(ctrl2.gate.open_for_all)
+        store2.close()
+
+    def test_thresholds_survive(self):
+        ctrl, store = self._boot()
+        ctrl.set_thresholds(red_below_free=3, release_at_free=8)
+        store.close()
+
+        ctrl2, store2 = self._boot()
+        self.assertEqual(ctrl2.light.red_below_free, 3)
+        self.assertEqual(ctrl2.light.release_at_free, 8)
+        store2.close()
+
+    def test_site_name_survives(self):
+        ctrl, store = self._boot()
+        ctrl.apply_settings({"site": {"name": "Parkplatz Nord"}})
+        store.close()
+
+        ctrl2, store2 = self._boot()
+        self.assertEqual(ctrl2.site_name, "Parkplatz Nord")
+        store2.close()
+
+    def test_occupancy_survives_too(self):
+        # Der Bestand darf durch die Kapazitaetsrettung nicht verloren gehen.
+        ctrl, store = self._boot()
+        ctrl.set_capacity(50)
+        ctrl.set_occupancy(7)
+        store.close()
+
+        ctrl2, store2 = self._boot()
+        self.assertEqual(ctrl2.occupancy.capacity, 50)
+        self.assertEqual(ctrl2.occupancy.occupancy, 7)
+        store2.close()
+
+    def test_capacity_is_stored_as_a_setting_not_only_in_the_snapshot(self):
+        # Der Unterschied ist wichtig: Einstellungen ueberleben auch ein
+        # Zuruecksetzen des Zaehlers, das Zustandsabbild nicht.
+        ctrl, store = self._boot()
+        ctrl.set_capacity(60)
+        overrides = store.load_state("settings_overrides") or {}
+        self.assertEqual((overrides.get("site") or {}).get("capacity"), 60)
+        store.close()
+
+    def test_capacity_survives_a_counter_reset(self):
+        ctrl, store = self._boot()
+        ctrl.set_capacity(25)
+        ctrl.reset("state")
+        store.close()
+
+        ctrl2, store2 = self._boot()
+        self.assertEqual(ctrl2.occupancy.capacity, 25)
+        store2.close()
+
+    def test_every_setter_goes_through_the_settings_store(self):
+        # Zwei Persistenzwege waren die Ursache. Jeder Setter, der die
+        # Konfiguration aendert, muss den dauerhaften Weg nehmen.
+        source = (Path(__file__).resolve().parents[1]
+                  / "addonunit/controller.py").read_text(encoding="utf-8")
+        for name in ("def set_capacity", "def set_thresholds",
+                     "def set_gate_settings"):
+            body = source.split(name)[1].split("\n    def ")[0]
+            self.assertIn("self.settings.update", body,
+                          f"{name} schreibt nicht dauerhaft")
