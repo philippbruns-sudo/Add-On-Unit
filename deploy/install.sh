@@ -89,6 +89,13 @@ if [[ ! -f "$TARGET/config.yaml" ]]; then
   echo "   $TARGET/config.yaml angelegt - driver, lcd_address und Passwort setzen!"
 fi
 
+# Geratene Feldpfade aus alten Vorlagen deaktivieren. Sie ueberstimmen sonst
+# die Vorgabe aus config.py fuer die Lebensdauer des Geraets, weil
+# config.yaml oben bewusst nicht ueberschrieben wird - eine Anlage empfaengt
+# dann alles und zaehlt nichts. Legt eine Sicherung an und laesst individuell
+# eingetragene Pfade unberuehrt; darf die Installation nicht abbrechen.
+python3 -I "$TARGET/deploy/migrate_config.py" "$TARGET/config.yaml" || true
+
 chown -R "$SERVICE_USER":"$SERVICE_USER" "$TARGET"
 chmod 640 "$TARGET/config.yaml"
 

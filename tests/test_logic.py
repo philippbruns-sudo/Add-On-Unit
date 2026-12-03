@@ -2240,3 +2240,113 @@ class TestUnparsedPayloadIsVisible(unittest.TestCase):
                 / "config.example.yaml").read_text(encoding="utf-8")
         self.assertIn("plate_path", text)
         self.assertIn("camera.serial", text)
+
+
+class TestConfigMigration(unittest.TestCase):
+    """Jede Anlage, die mit der alten Vorlage aufgebaut wurde, hat die
+    geratenen Feldpfade in ihrer config.yaml - und die ueberstimmen den Code
+    dauerhaft, weil install.sh config.yaml nie anfasst. Das laesst sich nicht
+    von Hand auf jedem Geraet nachziehen, also macht es die Installation."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.path = Path(self.tmp) / "config.yaml"
+        self.script = (Path(__file__).resolve().parents[1]
+                       / "deploy/migrate_config.py")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self):
+        import subprocess
+        return subprocess.run(
+            ["python3", "-I", str(self.script), str(self.path)],
+            capture_output=True, text=True)
+
+    def _write(self, text):
+        self.path.write_text(text, encoding="utf-8")
+
+    def test_guessed_paths_are_commented_out(self):
+        self._write('mqtt:\n  plate_path: "plate"\n  mac_path: "mac"\n')
+        self._run()
+        text = self.path.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            stripped = line.strip()
+            self.assertFalse(stripped.startswith("plate_path:"), line)
+            self.assertFalse(stripped.startswith("mac_path:"), line)
+
+    def test_a_backup_is_kept(self):
+        self._write('mqtt:\n  plate_path: "plate"\n')
+        self._run()
+        backups = list(Path(self.tmp).glob("config.yaml.*"))
+        self.assertTrue(backups, "Sicherung muss angelegt werden")
+        self.assertIn("plate_path", backups[0].read_text(encoding="utf-8"))
+
+    def test_individual_paths_are_never_touched(self):
+        # Entscheidend: eine Anlage mit einer anderen Kamera darf nicht
+        # stillschweigend auf Arvoo umgestellt werden.
+        self._write('mqtt:\n  plate_path: "results.0.kennzeichen"\n')
+        self._run()
+        self.assertIn('results.0.kennzeichen',
+                      self.path.read_text(encoding="utf-8"))
+        line = [ln for ln in self.path.read_text(encoding="utf-8").splitlines()
+                if "results.0.kennzeichen" in ln][0]
+        self.assertFalse(line.strip().startswith("#"), "darf nicht deaktiviert werden")
+
+    def test_arvoo_paths_are_left_alone(self):
+        # Schon richtig gesetzt - unveraendert lassen, aber auch nicht stoeren.
+        before = ('mqtt:\n'
+                  '  plate_path: "object.licensePlate.textNormalized"\n')
+        self._write(before)
+        self._run()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+
+    def test_nothing_to_do_leaves_the_file_byte_identical(self):
+        before = 'site:\n  name: "Testanlage"\n  capacity: 42\n'
+        self._write(before)
+        self._run()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+        self.assertEqual(list(Path(self.tmp).glob("config.yaml.*")), [])
+
+    def test_everything_else_survives(self):
+        self._write('site:\n  name: "Meine Anlage"\n  capacity: 77\n'
+                    'mqtt:\n  plate_path: "plate"\n'
+                    'web:\n  password: "geheim"\n')
+        self._run()
+        text = self.path.read_text(encoding="utf-8")
+        self.assertIn('capacity: 77', text)
+        self.assertIn('"Meine Anlage"', text)
+        self.assertIn('"geheim"', text)
+
+    def test_it_is_idempotent(self):
+        self._write('mqtt:\n  plate_path: "plate"\n')
+        self._run()
+        once = self.path.read_text(encoding="utf-8")
+        self._run()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), once)
+
+    def test_result_is_valid_yaml_and_loads(self):
+        import yaml
+        self._write('site:\n  name: "A"\nmqtt:\n  plate_path: "plate"\n'
+                    '  mac_path: "mac"\n  topic: "anpr/#"\n')
+        self._run()
+        data = yaml.safe_load(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["mqtt"]["topic"], "anpr/#")
+        self.assertNotIn("plate_path", data["mqtt"])
+
+    def test_missing_file_is_not_an_error(self):
+        # Bei einer Erstinstallation gibt es noch keine config.yaml.
+        result = self._run()
+        self.assertEqual(result.returncode, 0)
+
+    def test_install_script_runs_the_migration(self):
+        script = (Path(__file__).resolve().parents[1]
+                  / "deploy/install.sh").read_text(encoding="utf-8")
+        self.assertIn("migrate_config.py", script)
+
+    def test_migration_runs_after_config_is_in_place(self):
+        script = (Path(__file__).resolve().parents[1]
+                  / "deploy/install.sh").read_text(encoding="utf-8")
+        self.assertLess(script.index('cp "$TARGET/config.example.yaml"'),
+                        script.index("migrate_config.py"))
